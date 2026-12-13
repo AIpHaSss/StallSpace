@@ -105,8 +105,7 @@ class RentalPaymentNotificationsTest extends TestCase
         });
 
         Schema::create('payment', function (Blueprint $table): void {
-            $table->integer('payment_id')->autoIncrement();
-            $table->primary('payment_id');
+            $table->increments('payment_id');
             $table->integer('reservation_id');
             $table->integer('staff_id')->nullable();
             $table->integer('admin_id')->nullable();

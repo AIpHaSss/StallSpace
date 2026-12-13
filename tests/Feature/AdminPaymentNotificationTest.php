@@ -86,8 +86,7 @@ class AdminPaymentNotificationTest extends TestCase
         });
 
         Schema::create('payment', function (Blueprint $table): void {
-            $table->integer('payment_id')->autoIncrement();
-            $table->primary('payment_id');
+            $table->increments('payment_id');
             $table->integer('reservation_id');
             $table->integer('staff_id');
             $table->integer('admin_id')->nullable();
@@ -865,7 +864,13 @@ class AdminPaymentNotificationTest extends TestCase
         Mail::assertSent(
             AdminEventNotificationMail::class,
             function (AdminEventNotificationMail $mail): bool {
-                $this->assertTrue($mail->hasTo('admin@example.test'));
+                if (
+                    ! $mail->hasTo('admin@example.test')
+                    || $mail->notificationTitle !== 'Rental installment payment fully settled'
+                ) {
+                    return false;
+                }
+
                 $mail->assertHasSubject('Rental installment payment fully settled');
                 $this->assertStringContainsString('PHP 300.00', $mail->notificationMessage);
                 $this->assertStringContainsString('remaining balance PHP 0.00', $mail->notificationMessage);

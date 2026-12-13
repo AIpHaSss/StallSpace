@@ -237,7 +237,7 @@ class SystemHealthTest extends TestCase
     {
         $response = $this->renderHealthPage($this->healthPayload());
         $content = $response->assertOk()->getContent();
-        $normalizedContent = preg_replace('/\s+/', ' ', $content);
+        $normalizedContent = $this->normalizeMarkup($content);
 
         foreach ([
             'Queue connection' => '<dt>Connection</dt><dd>database</dd>',
@@ -263,11 +263,11 @@ class SystemHealthTest extends TestCase
             'Failed-job visibility' => '<dt>Visibility state</dt><dd><span class="health-status operational">Available</span></dd>',
             'Failed jobs, 24 hours' => '<dt>Failed in the last 24 hours</dt><dd>2</dd>',
             'Failed jobs, 7 days' => '<dt>Failed in the last 7 days</dt><dd>6</dd>',
-            'Scheduler tick status' => '<h3>Latest schedule:run tick</h3> <span class="health-status operational"> Operational </span>',
+            'Scheduler tick status' => '<h3>Latest schedule:run tick</h3><span class="health-status operational">Operational</span>',
             'Scheduler tick freshness' => '<dt>Tick freshness</dt><dd>Recent tick evidence</dd>',
             'Scheduler tick age' => '<dt>Tick age</dt><dd>35 seconds</dd>',
             'Scheduler freshness threshold' => '<dt>Freshness threshold</dt><dd>120 seconds</dd>',
-            'Scheduler monitoring baseline' => '<h3>Monitoring baseline</h3> <span class="health-status operational"> Established </span>',
+            'Scheduler monitoring baseline' => '<h3>Monitoring baseline</h3><span class="health-status operational">Established</span>',
             'Expected slot status' => '<td><span class="health-status warning">Warning</span></td>',
             'Warning slot outcome' => 'Missed',
             'Critical slot outcome' => 'Success',
@@ -287,18 +287,14 @@ class SystemHealthTest extends TestCase
             'Overdue executions' => '<dt>Overdue unresolved executions</dt><dd>31</dd>',
         ] as $label => $expected) {
             $this->assertStringContainsString(
-                $expected,
-                in_array($label, [
-                    'Scheduler tick status',
-                    'Expected slot status',
-                    'Scheduler monitoring baseline',
-                ], true) ? $normalizedContent : $content,
+                $this->normalizeMarkup($expected),
+                $normalizedContent,
                 $label.' should render its mapped value.'
             );
         }
 
         $this->assertStringContainsString(
-            '<h3>Queue</h3> <span class="health-status warning"> Warning </span>',
+            '<h3>Queue</h3><span class="health-status warning"> Warning </span>',
             $normalizedContent,
             'Overall queue status should remain distinct from nested database queue status.'
         );
@@ -335,20 +331,28 @@ class SystemHealthTest extends TestCase
 
         $response = $this->renderHealthPage($health);
         $content = $response->assertOk()->getContent();
+        $normalizedContent = $this->normalizeMarkup($content);
 
         $this->assertStringContainsString(
-            '<h3>Latest schedule:run tick</h3> <span class="health-status operational"> Operational </span>',
-            preg_replace('/\s+/', ' ', $content)
+            '<h3>Latest schedule:run tick</h3><span class="health-status operational">Operational</span>',
+            $normalizedContent
         );
-        $this->assertStringContainsString('<dt>Tick age</dt><dd>35 seconds</dd>', $content);
-        $this->assertStringContainsString('<span>Successful in the last 24 hours</span><strong>0</strong>', $content);
-        $this->assertStringContainsString('<span>Failed in the last 24 hours</span><strong>0</strong>', $content);
-        $this->assertStringContainsString('<span>Skipped in the last 24 hours</span><strong>0</strong>', $content);
-        $this->assertStringContainsString('<span>Abandoned in the last 24 hours</span><strong>0</strong>', $content);
-        $this->assertStringContainsString('<dt>Unresolved running executions</dt><dd>0</dd>', $content);
-        $this->assertStringContainsString('<dt>Overdue unresolved executions</dt><dd>0</dd>', $content);
-        $this->assertStringContainsString('<dt>Warning missed slots</dt><dd>Insufficient history</dd>', $content);
-        $this->assertStringContainsString('<dt>Critical missed slots</dt><dd>Insufficient history</dd>', $content);
+        foreach ([
+            '<dt>Tick age</dt><dd>35 seconds</dd>',
+            '<span>Successful in the last 24 hours</span><strong>0</strong>',
+            '<span>Failed in the last 24 hours</span><strong>0</strong>',
+            '<span>Skipped in the last 24 hours</span><strong>0</strong>',
+            '<span>Abandoned in the last 24 hours</span><strong>0</strong>',
+            '<dt>Unresolved running executions</dt><dd>0</dd>',
+            '<dt>Overdue unresolved executions</dt><dd>0</dd>',
+            '<dt>Warning missed slots</dt><dd>Insufficient history</dd>',
+            '<dt>Critical missed slots</dt><dd>Insufficient history</dd>',
+        ] as $expected) {
+            $this->assertStringContainsString(
+                $this->normalizeMarkup($expected),
+                $normalizedContent
+            );
+        }
         $response->assertSeeText('Insufficient history')
             ->assertSeeText('Expected-slot comparisons are unavailable until a monitoring baseline exists.');
     }
@@ -435,6 +439,7 @@ class SystemHealthTest extends TestCase
 
         $response = $this->renderHealthPage($health);
         $content = $response->assertOk()->getContent();
+        $normalizedContent = $this->normalizeMarkup($content);
 
         foreach ([
             '<dt>Database queue backend</dt><dd><span class="health-status unknown">Unknown</span></dd>',
@@ -459,7 +464,10 @@ class SystemHealthTest extends TestCase
             '<span>Skipped in the last 24 hours</span><strong>Unavailable</strong>',
             '<span>Abandoned in the last 24 hours</span><strong>Unavailable</strong>',
         ] as $expected) {
-            $this->assertStringContainsString($expected, $content);
+            $this->assertStringContainsString(
+                $this->normalizeMarkup($expected),
+                $normalizedContent
+            );
         }
 
         $response->assertSeeText('Unsupported driver')
@@ -546,6 +554,13 @@ class SystemHealthTest extends TestCase
 
         return $this->withSession(['super_admin_id' => $this->superAdminId])
             ->get(route('super-admin.system-health'));
+    }
+
+    private function normalizeMarkup(string $markup): string
+    {
+        $markup = preg_replace('/>\s+</', '><', $markup) ?? $markup;
+
+        return preg_replace('/\s+/', ' ', $markup) ?? $markup;
     }
 
     private function healthPayload(): array

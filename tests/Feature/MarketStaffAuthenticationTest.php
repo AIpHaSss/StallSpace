@@ -133,7 +133,6 @@ class MarketStaffAuthenticationTest extends TestCase
         );
         $staffCredentialsMigration->up();
         Schema::table('market_staff', function (Blueprint $table): void {
-            $table->boolean('activation_required')->default(false);
             $table->timestamp('activated_at')->nullable();
         });
 
@@ -401,14 +400,14 @@ class MarketStaffAuthenticationTest extends TestCase
         Queue::fake();
         Mail::fake();
 
-        $this->withSession(['admin_id' => $this->administratorId])
+        $response = $this->withSession(['admin_id' => $this->administratorId])
             ->post(route('admin.market-staff.store'), [
                 'first_name' => 'New',
                 'last_name' => 'Staff',
                 'email' => 'new.staff@example.test',
                 'status' => 'Active',
-            ])
-            ->assertRedirect(route('admin.market-staff.index'))
+            ]);
+        $response->assertRedirect(route('admin.market-staff.index'))
             ->assertSessionHas('success', function (string $message): bool {
                 return str_contains($message, 'marketstaff_0001');
             });
@@ -544,7 +543,10 @@ class MarketStaffAuthenticationTest extends TestCase
 
     public function test_sync_activation_delivery_reports_success_only_after_mail_transport_accepts_it(): void
     {
-        config(['queue.default' => 'sync']);
+        config([
+            'queue.default' => 'sync',
+            'mail.default' => 'smtp',
+        ]);
         Mail::fake();
 
         $response = $this->withSession(['admin_id' => $this->administratorId])
@@ -700,7 +702,8 @@ class MarketStaffAuthenticationTest extends TestCase
         );
         $staleRouteModel = $staff->fresh();
 
-        $this->withSession(['admin_id' => $this->administratorId])
+        $this->from(route('admin.market-staff.index'))
+            ->withSession(['admin_id' => $this->administratorId])
             ->patch(route('admin.market-staff.status', $staff))
             ->assertRedirect(route('admin.market-staff.index'));
 
@@ -1569,7 +1572,10 @@ class MarketStaffAuthenticationTest extends TestCase
         $this->withSession(['admin_id' => $this->administratorId])
             ->post(route('admin.market-staff.activation.resend', $staff))
             ->assertRedirect()
-            ->assertSessionHas('warning');
+            ->assertSessionHas('success', function (string $message): bool {
+                return str_contains($message, 'queued for delivery')
+                    && str_contains($message, 'Previously issued links are no longer valid.');
+            });
         $this->assertNotSame(
             $oldHash,
             DB::table('market_staff_activation_tokens')

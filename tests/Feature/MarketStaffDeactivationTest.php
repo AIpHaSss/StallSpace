@@ -27,6 +27,24 @@ class MarketStaffDeactivationTest extends TestCase
             $table->boolean('activation_required')->default(false);
         });
 
+        Schema::create('market_staff_activation_tokens', function (Blueprint $table): void {
+            $table->bigIncrements('activation_id');
+            $table->integer('staff_id')->unique();
+            $table->char('token_hash', 64)->unique();
+            $table->timestamp('expires_at');
+            $table->timestamp('sent_at')->nullable();
+            $table->timestamp('consumed_at')->nullable();
+            $table->string('delivery_status', 20)->default('queued');
+            $table->unsignedSmallInteger('delivery_attempts')->default(0);
+            $table->timestamp('last_attempted_at')->nullable();
+            $table->string('last_delivery_error', 255)->nullable();
+            $table->char('delivery_lease_owner', 36)->nullable();
+            $table->char('delivery_lease_token_hash', 64)->nullable();
+            $table->string('delivery_lease_recipient', 100)->nullable();
+            $table->timestamp('delivery_lease_expires_at')->nullable();
+            $table->timestamps();
+        });
+
         Schema::create('vendor', function (Blueprint $table) {
             $table->increments('vendor_id');
             $table->integer('staff_id')->nullable();
@@ -74,6 +92,7 @@ class MarketStaffDeactivationTest extends TestCase
 
     protected function tearDown(): void
     {
+        Schema::dropIfExists('market_staff_activation_tokens');
         Schema::dropIfExists('market_staff_blocks');
         Schema::dropIfExists('reservation_request_stall');
         Schema::dropIfExists('reservation_requests');

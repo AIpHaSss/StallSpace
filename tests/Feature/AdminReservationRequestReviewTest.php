@@ -41,16 +41,40 @@ class AdminReservationRequestReviewTest extends TestCase
             $table->increments('staff_id');
             $table->string('first_name', 50);
             $table->string('last_name', 50);
+            $table->string('email', 100)->nullable()->unique();
+            $table->string('contact_number', 11)->nullable();
             $table->string('username', 50)->nullable();
             $table->string('password_hash', 255)->nullable();
             $table->string('status', 20)->default('Active');
+            $table->boolean('must_change_password')->default(false);
             $table->boolean('activation_required')->default(false);
+            $table->timestamp('activated_at')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('market_staff_activation_tokens', function (Blueprint $table): void {
+            $table->bigIncrements('activation_id');
+            $table->integer('staff_id')->unique();
+            $table->char('token_hash', 64)->unique();
+            $table->timestamp('expires_at');
+            $table->timestamp('sent_at')->nullable();
+            $table->timestamp('consumed_at')->nullable();
+            $table->string('delivery_status', 20)->default('queued');
+            $table->unsignedSmallInteger('delivery_attempts')->default(0);
+            $table->timestamp('last_attempted_at')->nullable();
+            $table->string('last_delivery_error', 255)->nullable();
+            $table->char('delivery_lease_owner', 36)->nullable();
+            $table->char('delivery_lease_token_hash', 64)->nullable();
+            $table->string('delivery_lease_recipient', 100)->nullable();
+            $table->timestamp('delivery_lease_expires_at')->nullable();
+            $table->timestamps();
         });
 
         Schema::create('market_staff_blocks', function (Blueprint $table): void {
             $table->increments('id');
             $table->integer('staff_id');
             $table->unsignedTinyInteger('block_number')->unique();
+            $table->timestamps();
         });
 
         Schema::create('vendor', function (Blueprint $table): void {
@@ -66,6 +90,7 @@ class AdminReservationRequestReviewTest extends TestCase
             $table->text('address')->nullable();
             $table->string('status', 20)->default('Pending');
             $table->string('access_code', 255)->unique();
+            $table->timestamps();
         });
 
         Schema::create('vendor_document', function (Blueprint $table): void {
@@ -91,6 +116,7 @@ class AdminReservationRequestReviewTest extends TestCase
             $table->decimal('rental_price', 10, 2)->default(0);
             $table->string('stall_status', 30)->nullable();
             $table->boolean('is_archived')->default(false);
+            $table->timestamps();
         });
 
         Schema::create('reservation', function (Blueprint $table): void {
@@ -111,6 +137,7 @@ class AdminReservationRequestReviewTest extends TestCase
             $table->string('contract_finalized_by_name', 150)->nullable();
             $table->timestamp('contract_finalized_at')->nullable();
             $table->text('remarks')->nullable();
+            $table->timestamps();
         });
 
         Schema::create('reservation_stall', function (Blueprint $table): void {
@@ -283,6 +310,7 @@ class AdminReservationRequestReviewTest extends TestCase
             'stall',
             'vendor_document',
             'vendor',
+            'market_staff_activation_tokens',
             'market_staff',
             'administrator',
         ] as $table) {
@@ -1192,10 +1220,10 @@ class AdminReservationRequestReviewTest extends TestCase
         $this->asAdmin()
             ->get(route('admin.reservation-requests.show', $requestId))
             ->assertOk()
-            ->assertSeeText('Vendor (self-submitted)')
-            ->assertSeeText('Current responsible Market Staff')
-            ->assertSeeText('Original remarks from Vendor')
-            ->assertSeeText('Lia Market');
+            ->assertSee('Vendor (self-submitted)', false)
+            ->assertSee('Responsible Market Staff at decision', false)
+            ->assertSee('Original remarks from Vendor', false)
+            ->assertSee('Lia Original', false);
     }
 
     public function test_admin_approves_unassigned_vendor_request_across_staff_and_copies_responsibilities(): void
@@ -1421,8 +1449,8 @@ class AdminReservationRequestReviewTest extends TestCase
         $this->asAdmin()
             ->get(route('admin.reservations.show', $reservationId))
             ->assertOk()
-            ->assertSeeText('Vendor digital submissions are shared across eligible reservations.')
-            ->assertSeeText('Completed')
+            ->assertSee('Vendor digital submissions are shared across eligible reservations.', false)
+            ->assertSee('Completed', false)
             ->assertSee('value="Pending"', false)
             ->assertSee('value="Completed"', false)
             ->assertDontSee('value="Incomplete"', false);
@@ -2739,7 +2767,7 @@ class AdminReservationRequestReviewTest extends TestCase
             ->post(route('admin.reservations.contract-finalize', $reservationId))
             ->assertSessionHasErrors('contract_finalization');
 
-        $this->assertNull(DB::table('reservation')
+        $this->assertSame(Reservation::CONTRACT_AWAITING_FINALIZATION, DB::table('reservation')
             ->where('reservation_id', $reservationId)
             ->value('contract_finalization_status'));
         $this->assertSame(0, DB::table('installment_schedule')->count());
@@ -3537,9 +3565,9 @@ class AdminReservationRequestReviewTest extends TestCase
         $this->asAdmin()
             ->get(route('admin.reservations.show', $reservationId))
             ->assertOk()
-            ->assertSeeText('AMBIGUOUS-STALL')
-            ->assertSeeText('expected stall set is ambiguous')
-            ->assertDontSeeText('Repair missing row');
+            ->assertSee('AMBIGUOUS-STALL', false)
+            ->assertSee('expected stall set is ambiguous', false)
+            ->assertDontSee('Repair missing row', false);
 
         $this->asAdmin()
             ->patch(route('admin.reservations.stalls.responsible-staff', [
@@ -4246,7 +4274,9 @@ class AdminReservationRequestReviewTest extends TestCase
         $this->assertNull($requestRecord->reservation_id);
         $this->assertSame(0, DB::table('reservation')->count());
         $this->assertSame(0, DB::table('payment')->count());
-        $this->assertSame(0, MarketStaff::query()->findOrFail($staffId)->notifications()->count());
+        $staffNotification = MarketStaff::query()->findOrFail($staffId)->notifications()->sole();
+        $this->assertSame('reservation_request.rejected', $staffNotification->data['event_type']);
+        $this->assertSame($requestId, $staffNotification->data['related_record_id']);
 
         $vendor = Vendor::query()->findOrFail($vendorId);
         $notification = $vendor->notifications()->sole();
@@ -4708,7 +4738,9 @@ class AdminReservationRequestReviewTest extends TestCase
             ->assertRedirect(route('admin.reservation-requests.show', $requestId));
 
         $this->assertSame(0, Vendor::query()->findOrFail($vendorId)->notifications()->count());
-        $this->assertSame(0, MarketStaff::query()->findOrFail($staffId)->notifications()->count());
+        $staffNotification = MarketStaff::query()->findOrFail($staffId)->notifications()->sole();
+        $this->assertSame('reservation_request.rejected', $staffNotification->data['event_type']);
+        $this->assertSame($requestId, $staffNotification->data['related_record_id']);
     }
 
     public function test_approval_notifications_are_discarded_when_an_outer_transaction_rolls_back(): void

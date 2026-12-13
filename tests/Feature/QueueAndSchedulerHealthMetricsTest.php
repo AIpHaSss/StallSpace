@@ -102,7 +102,6 @@ class QueueAndSchedulerHealthMetricsTest extends TestCase
                 'id' => (string) Str::uuid(),
                 'role' => 'worker',
                 'heartbeat_at' => $now->format('Y-m-d H:i:s'),
-                'stopped_at' => null,
                 'metadata' => json_encode([
                     'connection' => '',
                     'queue_names' => ['empty-connection-runtime'],
@@ -1273,6 +1272,7 @@ class QueueAndSchedulerHealthMetricsTest extends TestCase
         $this->configureDatabaseQueue('highdefault');
         config(['queue.failed.driver' => 'null']);
         $this->createProcessHeartbeatTable();
+        $this->createQueueJobsTable();
         $now = CarbonImmutable::now((string) config('app.timezone', 'UTC'));
         DB::table('process_heartbeats')->insert([
             'id' => (string) Str::uuid(),

@@ -49,6 +49,14 @@ class MarketStaffPaymentsTest extends TestCase
             $table->string('access_code', 255)->nullable();
         });
 
+        Schema::create('vendor_accounts', function (Blueprint $table): void {
+            $table->integer('vendor_id')->primary();
+            $table->string('email', 100)->unique();
+            $table->string('password_hash', 255);
+            $table->timestamp('email_verified_at')->nullable();
+            $table->timestamps();
+        });
+
         Schema::create('stall', function (Blueprint $table): void {
             $table->increments('stall_id');
             $table->integer('staff_id');
@@ -138,11 +146,66 @@ class MarketStaffPaymentsTest extends TestCase
             $table->string('payment_status', 30)->default('Unpaid');
             $table->timestamps();
         });
+
+        Schema::create('rental_notification_deliveries', function (Blueprint $table): void {
+            $table->bigIncrements('id');
+            $table->string('event_key', 191)->unique();
+            $table->unsignedInteger('vendor_id')->index();
+            $table->unsignedInteger('installment_id')->nullable()->index();
+            $table->unsignedInteger('payment_id')->nullable()->index();
+            $table->string('event_type', 60);
+            $table->json('payload');
+            $table->timestamp('in_system_sent_at')->nullable();
+            $table->string('email_status', 20)->default('pending');
+            $table->string('email_recipient', 255)->nullable();
+            $table->unsignedInteger('email_attempts')->default(0);
+            $table->timestamp('email_last_attempt_at')->nullable();
+            $table->timestamp('email_sent_at')->nullable();
+            $table->text('email_last_error')->nullable();
+            $table->timestamps();
+            $table->index(
+                ['email_status', 'email_last_attempt_at'],
+                'rnd_email_status_last_attempt_idx'
+            );
+        });
+
+        Schema::create('rental_admin_email_deliveries', function (Blueprint $table): void {
+            $table->bigIncrements('id');
+            $table->string('event_key', 191)->unique('raed_event_key_unique');
+            $table->integer('payment_id');
+            $table->string('recipient_email', 255);
+            $table->json('payload');
+            $table->string('email_status', 20)->default('pending');
+            $table->unsignedInteger('email_attempts')->default(0);
+            $table->timestamp('email_last_attempt_at')->nullable();
+            $table->char('email_lease_owner', 36)->nullable();
+            $table->timestamp('email_lease_expires_at')->nullable();
+            $table->timestamp('email_smtp_started_at')->nullable();
+            $table->timestamp('email_sent_at')->nullable();
+            $table->text('email_last_error')->nullable();
+            $table->timestamps();
+            $table->index('payment_id', 'raed_payment_id_idx');
+            $table->foreign('payment_id', 'raed_payment_id_foreign')
+                ->references('payment_id')
+                ->on('payment')
+                ->restrictOnDelete()
+                ->cascadeOnUpdate();
+            $table->index(
+                ['email_status', 'email_last_attempt_at'],
+                'raed_status_attempt_idx'
+            );
+            $table->index(
+                ['email_status', 'email_lease_expires_at'],
+                'raed_status_lease_idx'
+            );
+        });
     }
 
     protected function tearDown(): void
     {
         foreach ([
+            'rental_admin_email_deliveries',
+            'rental_notification_deliveries',
             'additional_rental_charges',
             'installment_schedule_items',
             'installment_schedule',
@@ -151,6 +214,7 @@ class MarketStaffPaymentsTest extends TestCase
             'reservation_stall',
             'reservation',
             'stall',
+            'vendor_accounts',
             'vendor',
             'administrator',
             'market_staff',

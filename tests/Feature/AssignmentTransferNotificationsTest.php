@@ -46,6 +46,24 @@ class AssignmentTransferNotificationsTest extends TestCase
             $table->boolean('activation_required')->default(false);
         });
 
+        Schema::create('market_staff_activation_tokens', function (Blueprint $table): void {
+            $table->bigIncrements('activation_id');
+            $table->integer('staff_id')->unique();
+            $table->char('token_hash', 64)->unique();
+            $table->timestamp('expires_at');
+            $table->timestamp('sent_at')->nullable();
+            $table->timestamp('consumed_at')->nullable();
+            $table->string('delivery_status', 20)->default('queued');
+            $table->unsignedSmallInteger('delivery_attempts')->default(0);
+            $table->timestamp('last_attempted_at')->nullable();
+            $table->string('last_delivery_error', 255)->nullable();
+            $table->char('delivery_lease_owner', 36)->nullable();
+            $table->char('delivery_lease_token_hash', 64)->nullable();
+            $table->string('delivery_lease_recipient', 100)->nullable();
+            $table->timestamp('delivery_lease_expires_at')->nullable();
+            $table->timestamps();
+        });
+
         Schema::create('vendor', function (Blueprint $table): void {
             $table->increments('vendor_id');
             $table->integer('staff_id')->nullable();
@@ -213,6 +231,7 @@ class AssignmentTransferNotificationsTest extends TestCase
         Schema::dropIfExists('stall');
         Schema::dropIfExists('vendor_document');
         Schema::dropIfExists('vendor');
+        Schema::dropIfExists('market_staff_activation_tokens');
         Schema::dropIfExists('market_staff');
         Schema::dropIfExists('administrator');
 
@@ -323,6 +342,10 @@ class AssignmentTransferNotificationsTest extends TestCase
                 'stall_id' => $otherStall,
                 'responsible_staff_id' => $other->staff_id,
                 'staff_verification_status' => 'Pending',
+                'staff_verified_by_id' => null,
+                'staff_verified_by_name' => null,
+                'staff_verified_at' => null,
+                'staff_verification_remarks' => null,
             ],
         ]);
 
@@ -487,7 +510,7 @@ class AssignmentTransferNotificationsTest extends TestCase
         $this->assertSame('admin', $verificationAudit->actor_type);
         $this->assertSame(1, (int) $verificationAudit->actor_id);
         $this->assertStringContainsString('Previous verification remarks.', $verificationAudit->description);
-        $this->assertStringContainsString('2026-12-01 10:15:00', $verificationAudit->description);
+        $this->assertStringContainsString('2026-12-01T02:15:00.000000Z', $verificationAudit->description);
         $this->assertNotNull($verificationAudit->created_at);
 
         $this->assertDatabaseHas('audit_logs', [

@@ -217,8 +217,10 @@ class VendorReservationRequestTest extends TestCase
         $secondStallId = $this->createStall($staffId, 'A-02', 900);
         $minimumDate = now()->toDateString();
 
-        $this->asEmailVendor($vendorId)
-            ->get(route('vendor.reservations.create'))
+        $response = $this->asEmailVendor($vendorId)
+            ->get(route('vendor.reservations.create'));
+
+        $response
             ->assertOk()
             ->assertSee('id="reservation_date" name="reservation_date" type="date" min="'.$minimumDate.'"', false)
             ->assertSee('id="start_date" name="start_date" type="date" min="'.$minimumDate.'"', false)
@@ -233,8 +235,11 @@ class VendorReservationRequestTest extends TestCase
             ->assertSeeText('Unavailable')
             ->assertSeeText('StallSpace Vendor Rental Terms and Conditions')
             ->assertSeeText('By checking the acceptance box, I confirm that I have read, understood, and agreed')
-            ->assertSee('id="terms_accepted" name="terms_accepted" type="checkbox"', false)
-            ->assertSeeText('Submitting this form creates a request for Administrator review only.');
+            ->assertSee('Submitting this form does not automatically create a Reservation or Payment.', false);
+        $this->assertMatchesRegularExpression(
+            '/<input\b(?=[^>]*\bid="terms_accepted")(?=[^>]*\bname="terms_accepted")(?=[^>]*\btype="checkbox")[^>]*>/',
+            $response->getContent()
+        );
 
         $this->asEmailVendor($vendorId)
             ->post(route('vendor.reservations.store'), $this->validPayload([

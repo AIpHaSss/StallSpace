@@ -3,10 +3,10 @@
 namespace Tests\Feature;
 
 use App\Support\ProductionQueueConfigurationPolicy;
-use App\Support\ProcessHeartbeatRecorder;
 use App\Support\MailTransportPolicy;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Console\Events\CommandStarting;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Connection;
 use Illuminate\Queue\Connectors\ConnectorInterface;
 use Illuminate\Queue\DatabaseQueue;
@@ -14,6 +14,7 @@ use Illuminate\Queue\Events\WorkerStarting;
 use Illuminate\Queue\WorkerOptions;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Input\InputArgument;
@@ -75,6 +76,8 @@ class ProductionQueueConfigurationPolicyTest extends TestCase
                 unset($_SERVER[$key]);
             }
         }
+
+        Schema::dropIfExists('process_heartbeats');
 
         parent::tearDown();
     }
@@ -175,7 +178,7 @@ class ProductionQueueConfigurationPolicyTest extends TestCase
         $this->configureValidProductionSettings();
         config(['app.debug' => true]);
 
-        $this->assertConfigurationRejected('APP_DEBUG must be false.');
+        $this->assertConfigurationRejected('APP_DEBUG must be false in resolved Laravel configuration.');
     }
 
     public function test_process_debug_override_cannot_be_hidden_by_cached_config(): void
@@ -251,7 +254,7 @@ class ProductionQueueConfigurationPolicyTest extends TestCase
         $this->unsetProcessEnvironment('QUEUE_FAILED_DRIVER');
         $this->assertConfigurationRejected('QUEUE_FAILED_DRIVER must be explicitly configured in the process environment.');
 
-        $this->setProcessEnvironment('QUEUE_FAILED_DRIVER', 'null');
+        $this->setProcessEnvironment('QUEUE_FAILED_DRIVER', 'null-driver');
         $this->assertConfigurationRejected('QUEUE_FAILED_DRIVER must be "database-uuids" in the process environment.');
 
         $this->unsetProcessEnvironment('CACHE_STORE');
@@ -874,7 +877,10 @@ class ProductionQueueConfigurationPolicyTest extends TestCase
             'DB_QUEUE_RETRY_AFTER must be the numeric value 90'
         );
 
-        $this->assertStringContainsString('retry_after', $exception->getMessage());
+        $this->assertStringContainsString(
+            'DB_QUEUE_RETRY_AFTER must agree with the resolved Laravel configuration.',
+            $exception->getMessage()
+        );
     }
 
     public function test_non_integer_retry_after_environment_value_is_rejected(): void
@@ -1099,9 +1105,7 @@ class ProductionQueueConfigurationPolicyTest extends TestCase
     public function test_valid_effective_worker_options_are_accepted_before_heartbeat(): void
     {
         $this->configureValidProductionSettings();
-        $recorder = $this->createMock(ProcessHeartbeatRecorder::class);
-        $recorder->expects($this->once())->method('workerStarted');
-        $this->app->instance(ProcessHeartbeatRecorder::class, $recorder);
+        $this->createProcessHeartbeatTable();
 
         Event::dispatch(new CommandStarting(
             'queue:work',
@@ -1120,23 +1124,34 @@ class ProductionQueueConfigurationPolicyTest extends TestCase
             'default',
             new WorkerOptions(timeout: 60, sleep: 3, maxTries: 3)
         ));
+
+        $this->assertDatabaseCount('process_heartbeats', 1);
+        $this->assertDatabaseHas('process_heartbeats', [
+            'role' => 'worker',
+            'stopped_at' => null,
+        ]);
     }
 
     public function test_invalid_effective_worker_timeout_is_rejected_before_heartbeat(): void
     {
         $this->configureValidProductionSettings();
-        $recorder = $this->createMock(ProcessHeartbeatRecorder::class);
-        $recorder->expects($this->never())->method('workerStarted');
-        $this->app->instance(ProcessHeartbeatRecorder::class, $recorder);
+        $this->createProcessHeartbeatTable();
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Worker timeout must be a positive integer no greater than 60 seconds.');
+        try {
+            Event::dispatch(new WorkerStarting(
+                'database',
+                'default',
+                new WorkerOptions(timeout: 61, sleep: 3, maxTries: 3)
+            ));
+            $this->fail('Invalid worker options should be rejected before heartbeat recording.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString(
+                'Worker timeout must be a positive integer no greater than 60 seconds.',
+                $exception->getMessage()
+            );
+        }
 
-        Event::dispatch(new WorkerStarting(
-            'database',
-            'default',
-            new WorkerOptions(timeout: 61, sleep: 3, maxTries: 3)
-        ));
+        $this->assertDatabaseCount('process_heartbeats', 0);
     }
 
     public function test_invalid_effective_worker_connection_and_queue_are_rejected(): void
@@ -1238,9 +1253,7 @@ class ProductionQueueConfigurationPolicyTest extends TestCase
     {
         $this->configureValidProductionSettings();
         config(['queue.default' => 'sync']);
-        $recorder = $this->createMock(ProcessHeartbeatRecorder::class);
-        $recorder->expects($this->never())->method('schedulerCommandStarting');
-        $this->app->instance(ProcessHeartbeatRecorder::class, $recorder);
+        $this->createProcessHeartbeatTable();
 
         foreach (['schedule:work', 'schedule:run'] as $command) {
             try {
@@ -1257,42 +1270,48 @@ class ProductionQueueConfigurationPolicyTest extends TestCase
 
             $this->fail($command.' should reject invalid configuration before scheduled work.');
         }
+
+        $this->assertDatabaseCount('process_heartbeats', 0);
     }
 
     public function test_direct_scheduled_command_is_protected_on_command_start(): void
     {
         $this->configureValidProductionSettings();
         config(['cache.default' => 'file']);
-        $recorder = $this->createMock(ProcessHeartbeatRecorder::class);
-        $recorder->expects($this->never())->method('schedulerCommandStarting');
-        $this->app->instance(ProcessHeartbeatRecorder::class, $recorder);
+        $this->createProcessHeartbeatTable();
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('CACHE_STORE must be "database".');
+        try {
+            Event::dispatch(new CommandStarting(
+                'rental:send-payment-notifications',
+                new ArrayInput([], new InputDefinition),
+                new BufferedOutput
+            ));
+            $this->fail('Invalid cache configuration should be rejected before heartbeat recording.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('CACHE_STORE must be "database".', $exception->getMessage());
+        }
 
-        Event::dispatch(new CommandStarting(
-            'rental:send-payment-notifications',
-            new ArrayInput([], new InputDefinition),
-            new BufferedOutput
-        ));
+        $this->assertDatabaseCount('process_heartbeats', 0);
     }
 
     public function test_scheduler_tick_guard_runs_before_heartbeat_recording(): void
     {
         $this->configureValidProductionSettings();
         config(['cache.default' => 'file']);
-        $recorder = $this->createMock(ProcessHeartbeatRecorder::class);
-        $recorder->expects($this->never())->method('schedulerCommandStarting');
-        $this->app->instance(ProcessHeartbeatRecorder::class, $recorder);
+        $this->createProcessHeartbeatTable();
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('CACHE_STORE must be "database".');
+        try {
+            Event::dispatch(new CommandStarting(
+                'schedule:run',
+                new ArrayInput([], new InputDefinition),
+                new BufferedOutput
+            ));
+            $this->fail('Invalid cache configuration should be rejected before heartbeat recording.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('CACHE_STORE must be "database".', $exception->getMessage());
+        }
 
-        Event::dispatch(new CommandStarting(
-            'schedule:run',
-            new ArrayInput([], new InputDefinition),
-            new BufferedOutput
-        ));
+        $this->assertDatabaseCount('process_heartbeats', 0);
     }
 
     public function test_local_worker_and_scheduler_settings_remain_permitted(): void
@@ -1308,11 +1327,38 @@ class ProductionQueueConfigurationPolicyTest extends TestCase
             'cache.default' => 'file',
         ]);
 
+        $this->assertFalse(
+            app(ProductionQueueConfigurationPolicy::class)->isProductionDeployment()
+        );
         app(ProductionQueueConfigurationPolicy::class)->assertValid();
         app(ProductionQueueConfigurationPolicy::class)->assertConsoleCommandStartupIsValid(
             'schedule:run',
             new ArrayInput([], new InputDefinition)
         );
+    }
+
+    private function createProcessHeartbeatTable(): void
+    {
+        Schema::create('process_heartbeats', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->string('role', 20);
+            $table->string('instance_identifier', 191)->nullable();
+            $table->string('hostname', 255)->nullable();
+            $table->unsignedInteger('process_id')->nullable();
+            $table->timestamp('started_at');
+            $table->timestamp('heartbeat_at');
+            $table->timestamp('stopped_at')->nullable();
+            $table->json('metadata')->nullable();
+            $table->timestamps();
+            $table->index(
+                ['role', 'heartbeat_at'],
+                'process_heartbeats_role_heartbeat_idx'
+            );
+            $table->index(
+                ['role', 'stopped_at', 'heartbeat_at'],
+                'process_heartbeats_role_stopped_heartbeat_idx'
+            );
+        });
     }
 
     private function configureValidProductionSettings(): void
