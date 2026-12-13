@@ -10,17 +10,24 @@ use App\Support\AuditLogger;
 use App\Support\GeneratedLoginId;
 use App\Support\PortalNotificationService;
 use App\Support\SystemSettings;
+use App\Support\TemporaryPasswordGenerator;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 
 class AdministratorController extends Controller
 {
-    private const STATUS_MIGRATION_MESSAGE = 'Run php artisan migrate to enable administrator account status management.';
+    private const STATUS_MIGRATION_MESSAGE = 'Run php artisan migrate to enable administrator account status and temporary-password management.';
+
+    private const GENERATED_USERNAME_PREFIX = 'marketadmin';
+
+    private const USERNAME_GENERATION_ATTEMPTS = 5;
 
     public function index(Request $request)
     {
@@ -74,7 +81,7 @@ class AdministratorController extends Controller
 
     public function create()
     {
-        if (! $this->hasStatusColumn()) {
+        if (! $this->hasRequiredCreationColumns()) {
             return redirect()
                 ->route('super-admin.administrators.index')
                 ->with('error', self::STATUS_MIGRATION_MESSAGE);
@@ -90,7 +97,7 @@ class AdministratorController extends Controller
         Request $request,
         PortalNotificationService $notifications
     ) {
-        if (! $this->hasStatusColumn()) {
+        if (! $this->hasRequiredCreationColumns()) {
             return redirect()
                 ->route('super-admin.administrators.index')
                 ->with('error', self::STATUS_MIGRATION_MESSAGE);
@@ -99,33 +106,27 @@ class AdministratorController extends Controller
         $data = $request->validate([
             'first_name' => ['required', 'string', 'max:50'],
             'last_name' => ['required', 'string', 'max:50'],
-            'username' => ['required', 'string', 'max:50', Rule::unique('administrator', 'username')],
+        ]);
+
+        $minimumPasswordLength = app(SystemSettings::class)->minimumPasswordLength();
+        $temporaryPassword = app(TemporaryPasswordGenerator::class)->generate($minimumPasswordLength);
+        Validator::make(['password' => $temporaryPassword], [
             'password' => [
                 'required',
-                'confirmed',
+                'string',
                 'max:255',
                 new PasswordByteLimit,
-                Password::min(app(SystemSettings::class)->minimumPasswordLength())
+                Password::min($minimumPasswordLength)
                     ->mixedCase()
                     ->numbers()
                     ->symbols(),
             ],
-        ]);
+        ])->validate();
 
-        $administrator = new Administrator;
-        $administrator->first_name = $data['first_name'];
-        $administrator->last_name = $data['last_name'];
-        $administrator->username = $data['username'];
-        $administrator->password_hash = Hash::make($data['password']);
-        $administrator->is_active = true;
-
-        try {
-            $administrator->save();
-        } catch (UniqueConstraintViolationException $exception) {
-            throw ValidationException::withMessages([
-                'username' => 'This username is already in use.',
-            ]);
-        }
+        $administrator = $this->createAdministrator(
+            $data,
+            Hash::make($temporaryPassword)
+        );
 
         AuditLogger::record(
             $request,
@@ -143,9 +144,18 @@ class AdministratorController extends Controller
             "Market Administrator account #{$administrator->admin_id} for {$administrator->first_name} {$administrator->last_name} was created and activated.",
         );
 
-        return redirect()
-            ->route('super-admin.administrators.show', $administrator->admin_id)
-            ->with('success', "Market Administrator account created successfully. Login ID: {$administrator->loginId()}");
+        return response()
+            ->view('super-admin.administrators.created', [
+                'credentials' => [
+                    'administrator_id' => $administrator->admin_id,
+                    'full_name' => "{$administrator->first_name} {$administrator->last_name}",
+                    'login_id' => $administrator->loginId(),
+                    'username' => $administrator->username,
+                    'temporary_password' => $temporaryPassword,
+                ],
+            ])
+            ->header('Cache-Control', 'no-store, private')
+            ->header('Pragma', 'no-cache');
     }
 
     public function show(int $administrator)
@@ -349,6 +359,81 @@ class AdministratorController extends Controller
     private function hasStatusColumn(): bool
     {
         return Schema::hasColumn('administrator', 'is_active');
+    }
+
+    private function hasRequiredCreationColumns(): bool
+    {
+        return $this->hasStatusColumn()
+            && Schema::hasColumn('administrator', 'must_change_password');
+    }
+
+    private function createAdministrator(array $profile, string $passwordHash): Administrator
+    {
+        for ($attempt = 0; $attempt < self::USERNAME_GENERATION_ATTEMPTS; $attempt++) {
+            try {
+                return DB::transaction(function () use ($profile, $passwordHash): Administrator {
+                    $administrator = new Administrator;
+                    $administrator->first_name = $profile['first_name'];
+                    $administrator->last_name = $profile['last_name'];
+                    $administrator->username = $this->nextGeneratedUsername();
+                    $administrator->password_hash = $passwordHash;
+                    $administrator->is_active = true;
+                    $administrator->must_change_password = true;
+                    $administrator->save();
+
+                    return $administrator;
+                });
+            } catch (UniqueConstraintViolationException) {
+                if ($attempt === self::USERNAME_GENERATION_ATTEMPTS - 1) {
+                    throw ValidationException::withMessages([
+                        'account' => 'A unique generated username could not be allocated. Please try again.',
+                    ]);
+                }
+            }
+        }
+
+        throw new \LogicException('Username generation attempts were exhausted.');
+    }
+
+    private function nextGeneratedUsername(): string
+    {
+        $highestSuffix = 0;
+        $existingUsernames = Administrator::query()
+            ->where('username', 'like', self::GENERATED_USERNAME_PREFIX.'%')
+            ->pluck('username');
+
+        foreach ($existingUsernames as $username) {
+            if (
+                preg_match(
+                    '/^'.preg_quote(self::GENERATED_USERNAME_PREFIX, '/').'([0-9]+)$/iD',
+                    $username,
+                    $matches
+                ) !== 1
+            ) {
+                continue;
+            }
+
+            $suffix = ltrim($matches[1], '0');
+            $maximum = (string) PHP_INT_MAX;
+
+            if (
+                $suffix === ''
+                || strlen($suffix) > strlen($maximum)
+                || (strlen($suffix) === strlen($maximum) && strcmp($suffix, $maximum) > 0)
+            ) {
+                continue;
+            }
+
+            $highestSuffix = max($highestSuffix, (int) $suffix);
+        }
+
+        do {
+            $highestSuffix++;
+            $username = self::GENERATED_USERNAME_PREFIX
+                .str_pad((string) $highestSuffix, 4, '0', STR_PAD_LEFT);
+        } while (Administrator::query()->where('username', $username)->exists());
+
+        return $username;
     }
 
     private function findForDisplay(int $administratorId, bool $includeStatus): Administrator

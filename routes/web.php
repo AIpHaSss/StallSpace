@@ -430,6 +430,12 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::post('logout', [Admin\AuthController::class, 'logout'])
             ->name('logout');
 
+        Route::get('change-password', [Admin\AuthController::class, 'editPassword'])
+            ->name('password.edit');
+
+        Route::put('change-password', [Admin\AuthController::class, 'updatePassword'])
+            ->name('password.update');
+
         Route::get('/', [Admin\DashboardController::class, 'index'])
             ->name('dashboard');
 

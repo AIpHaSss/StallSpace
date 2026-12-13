@@ -3,10 +3,14 @@
 namespace Tests\Feature;
 
 use App\Models\SuperAdmin;
+use App\Rules\PasswordByteLimit;
+use App\Support\SystemSettings;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rules\Password;
 use Tests\TestCase;
 
 class SuperAdminAdministratorManagementTest extends TestCase
@@ -43,6 +47,11 @@ class SuperAdminAdministratorManagementTest extends TestCase
             'database/migrations/2026_12_08_000002_add_is_active_to_administrator_table.php'
         );
         $statusMigration->up();
+
+        $passwordMigration = require base_path(
+            'database/migrations/2026_12_14_000001_add_must_change_password_to_administrator_table.php'
+        );
+        $passwordMigration->up();
 
         $superAdminsMigration = require base_path(
             'database/migrations/2026_12_08_000001_create_super_admins_table.php'
@@ -155,7 +164,11 @@ class SuperAdminAdministratorManagementTest extends TestCase
         $this->withSession(['super_admin_id' => $this->superAdminId])
             ->get(route('super-admin.administrators.create'))
             ->assertOk()
-            ->assertSeeText('Create an active Market Administrator account');
+            ->assertSeeText('Create an active Market Administrator account')
+            ->assertSeeText('system will generate a unique username')
+            ->assertDontSee('name="username"', false)
+            ->assertDontSee('name="password"', false)
+            ->assertDontSee('name="password_confirmation"', false);
 
         $this->withSession(['super_admin_id' => $this->superAdminId])
             ->get(route('super-admin.administrators.edit', $this->existingAdministratorId))
@@ -197,23 +210,82 @@ class SuperAdminAdministratorManagementTest extends TestCase
         );
     }
 
-    public function test_super_admin_can_create_an_active_account_and_duplicate_usernames_are_rejected(): void
+    public function test_super_admin_can_create_an_account_with_one_time_generated_credentials(): void
     {
-        $this->withSession(['super_admin_id' => $this->superAdminId])
-            ->post(route('super-admin.administrators.store'), $this->validAccountData())
-            ->assertRedirect(route('super-admin.administrators.show', 2))
-            ->assertSessionHas('success', 'Market Administrator account created successfully. Login ID: ADM-0002');
+        $existingPasswordHash = DB::table('administrator')
+            ->where('admin_id', $this->existingAdministratorId)
+            ->value('password_hash');
+
+        $response = $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->post(route('super-admin.administrators.store'), array_merge(
+                $this->validAccountData(),
+                [
+                    'username' => 'existing-admin',
+                    'password' => 'ClientSuppliedPassword123!',
+                    'password_confirmation' => 'ClientSuppliedPassword123!',
+                ]
+            ))
+            ->assertOk()
+            ->assertViewIs('super-admin.administrators.created')
+            ->assertHeader('Cache-Control', 'no-store, private')
+            ->assertSessionMissing('temporary_password');
+
+        $credentials = $response->viewData('credentials');
+        $temporaryPassword = $credentials['temporary_password'];
+        $this->assertStringNotContainsString(
+            $temporaryPassword,
+            serialize(app('session.store')->all())
+        );
+        $this->assertSame('New Admin', $credentials['full_name']);
+        $this->assertSame('ADM-0002', $credentials['login_id']);
+        $this->assertSame('marketadmin0001', $credentials['username']);
+        $this->assertNotSame('ClientSuppliedPassword123!', $temporaryPassword);
+        $this->assertGreaterThanOrEqual(
+            app(SystemSettings::class)->minimumPasswordLength(),
+            strlen($temporaryPassword)
+        );
+        $this->assertTrue(Validator::make(['password' => $temporaryPassword], [
+            'password' => [
+                'required',
+                'string',
+                'max:255',
+                new PasswordByteLimit,
+                Password::min(app(SystemSettings::class)->minimumPasswordLength())
+                    ->mixedCase()
+                    ->numbers()
+                    ->symbols(),
+            ],
+        ])->passes());
+        $response->assertSeeText('New Admin')
+            ->assertSeeText('ADM-0002')
+            ->assertSeeText('marketadmin0001')
+            ->assertSeeText($temporaryPassword);
 
         $created = DB::table('administrator')->where('admin_id', 2)->first();
 
-        $this->assertSame('new-admin', $created->username);
+        $this->assertSame('marketadmin0001', $created->username);
         $this->assertSame(1, (int) $created->is_active);
-        $this->assertNotSame('StrongPassword123!', $created->password_hash);
-        $this->assertTrue(Hash::check('StrongPassword123!', $created->password_hash));
+        $this->assertSame(1, (int) $created->must_change_password);
+        $this->assertNotSame($temporaryPassword, $created->password_hash);
+        $this->assertTrue(Hash::check($temporaryPassword, $created->password_hash));
+        $this->assertFalse(Hash::check('ClientSuppliedPassword123!', $created->password_hash));
+        $this->assertSame('existing-admin', DB::table('administrator')
+            ->where('admin_id', $this->existingAdministratorId)
+            ->value('username'));
+        $this->assertSame($existingPasswordHash, DB::table('administrator')
+            ->where('admin_id', $this->existingAdministratorId)
+            ->value('password_hash'));
+        $auditDescriptions = DB::table('audit_logs')
+            ->where('module', 'Administrator Management')
+            ->where('affected_record_id', (string) $created->admin_id)
+            ->pluck('description')
+            ->implode(' ');
+        $this->assertStringNotContainsString($temporaryPassword, $auditDescriptions);
         $this->withSession(['super_admin_id' => $this->superAdminId])
             ->get(route('super-admin.administrators.show', 2))
             ->assertOk()
-            ->assertSeeText('ADM-0002');
+            ->assertSeeText('ADM-0002')
+            ->assertDontSeeText($temporaryPassword);
 
         foreach ([$this->superAdminId, $this->secondSuperAdminId] as $superAdminId) {
             $notification = SuperAdmin::query()
@@ -227,7 +299,7 @@ class SuperAdminAdministratorManagementTest extends TestCase
                 'parameters' => ['administrator' => 2],
             ], $notification->data['destination']);
             $payload = json_encode($notification->data);
-            $this->assertStringNotContainsString('StrongPassword123!', $payload);
+            $this->assertStringNotContainsString($temporaryPassword, $payload);
             $this->assertStringNotContainsString($created->password_hash, $payload);
         }
         $this->assertSame(
@@ -235,29 +307,159 @@ class SuperAdminAdministratorManagementTest extends TestCase
             SuperAdmin::query()->findOrFail($this->inactiveSuperAdminId)->notifications()->count()
         );
 
-        $this->withSession(['super_admin_id' => $this->superAdminId])
-            ->from(route('super-admin.administrators.create'))
-            ->post(route('super-admin.administrators.store'), array_merge(
-                $this->validAccountData(),
-                [
-                    'username' => 'short-password-admin',
-                    'password' => 'short123!',
-                    'password_confirmation' => 'short123!',
-                ]
-            ))
-            ->assertRedirect(route('super-admin.administrators.create'))
+        $this->assertSame(2, DB::table('administrator')->count());
+    }
+
+    public function test_generated_usernames_skip_existing_names_and_remain_unique(): void
+    {
+        DB::table('administrator')->insert([
+            'first_name' => 'Custom',
+            'last_name' => 'Username',
+            'username' => 'marketadmin0001',
+            'password_hash' => Hash::make('ExistingPassword123!'),
+        ]);
+
+        $firstResponse = $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->post(route('super-admin.administrators.store'), $this->validAccountData())
+            ->assertOk();
+        $firstCredentials = $firstResponse->viewData('credentials');
+
+        $secondResponse = $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->post(route('super-admin.administrators.store'), $this->validAccountData())
+            ->assertOk();
+        $secondCredentials = $secondResponse->viewData('credentials');
+
+        $this->assertSame('marketadmin0002', $firstCredentials['username']);
+        $this->assertSame('marketadmin0003', $secondCredentials['username']);
+        $this->assertSame(
+            1,
+            DB::table('administrator')
+                ->where('username', 'marketadmin0002')
+                ->count()
+        );
+        $this->assertSame(
+            1,
+            DB::table('administrator')
+                ->where('username', 'marketadmin0003')
+                ->count()
+        );
+    }
+
+    public function test_new_administrator_must_change_password_before_accessing_admin_pages(): void
+    {
+        $creationResponse = $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->post(route('super-admin.administrators.store'), $this->validAccountData())
+            ->assertOk();
+        $credentials = $creationResponse->viewData('credentials');
+        $ipAddress = inet_ntop(random_bytes(16));
+
+        $this->withServerVariables(['REMOTE_ADDR' => $ipAddress])
+            ->post(route('admin.login.submit'), [
+                'login_id' => $credentials['login_id'],
+                'password' => $credentials['temporary_password'],
+            ])
+            ->assertRedirect(route('admin.password.edit'))
+            ->assertSessionHas('admin_id', $credentials['administrator_id']);
+
+        $this->get(route('admin.dashboard'))
+            ->assertRedirect(route('admin.password.edit'));
+        $this->get(route('admin.notifications.index'))
+            ->assertRedirect(route('admin.password.edit'));
+        $this->get(route('admin.password.edit'))
+            ->assertOk()
+            ->assertSeeText('A password change is required');
+    }
+
+    public function test_forced_password_change_validates_password_and_unblocks_admin_afterward(): void
+    {
+        $creationResponse = $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->post(route('super-admin.administrators.store'), $this->validAccountData())
+            ->assertOk();
+        $credentials = $creationResponse->viewData('credentials');
+
+        $this->withServerVariables(['REMOTE_ADDR' => inet_ntop(random_bytes(16))])
+            ->post(route('admin.login.submit'), [
+                'login_id' => $credentials['login_id'],
+                'password' => $credentials['temporary_password'],
+            ])
+            ->assertRedirect(route('admin.password.edit'));
+
+        $this->from(route('admin.password.edit'))
+            ->put(route('admin.password.update'), [
+                'password' => 'Short1!',
+                'password_confirmation' => 'Short1!',
+            ])
+            ->assertRedirect(route('admin.password.edit'))
             ->assertSessionHasErrors('password');
 
-        $this->withSession(['super_admin_id' => $this->superAdminId])
-            ->from(route('super-admin.administrators.create'))
-            ->post(route('super-admin.administrators.store'), array_merge(
-                $this->validAccountData(),
-                ['username' => 'existing-admin']
-            ))
-            ->assertRedirect(route('super-admin.administrators.create'))
-            ->assertSessionHasErrors('username');
+        $this->from(route('admin.password.edit'))
+            ->put(route('admin.password.update'), [
+                'password' => 'AnotherStrongPassword123!',
+                'password_confirmation' => 'DifferentStrongPassword123!',
+            ])
+            ->assertRedirect(route('admin.password.edit'))
+            ->assertSessionHasErrors('password');
 
-        $this->assertSame(2, DB::table('administrator')->count());
+        $this->from(route('admin.password.edit'))
+            ->put(route('admin.password.update'), [
+                'password' => $credentials['temporary_password'],
+                'password_confirmation' => $credentials['temporary_password'],
+            ])
+            ->assertRedirect(route('admin.password.edit'))
+            ->assertSessionHasErrors('password');
+
+        $previousSessionId = app('session.store')->getId();
+        $this->put(route('admin.password.update'), [
+            'password' => 'NewPermanentPassword123!',
+            'password_confirmation' => 'NewPermanentPassword123!',
+        ])
+            ->assertRedirect(route('admin.dashboard'))
+            ->assertSessionHas('admin_id', $credentials['administrator_id'])
+            ->assertSessionHas('success', 'Your password has been updated.');
+
+        $this->assertNotSame($previousSessionId, app('session.store')->getId());
+        $this->assertDatabaseHas('administrator', [
+            'admin_id' => $credentials['administrator_id'],
+            'must_change_password' => false,
+        ]);
+        $passwordHash = DB::table('administrator')
+            ->where('admin_id', $credentials['administrator_id'])
+            ->value('password_hash');
+        $this->assertTrue(Hash::check('NewPermanentPassword123!', $passwordHash));
+        $this->assertFalse(Hash::check($credentials['temporary_password'], $passwordHash));
+        $this->get(route('admin.password.edit'))
+            ->assertRedirect(route('admin.dashboard'));
+
+        $this->post(route('admin.logout'))
+            ->assertRedirect(route('admin.login'))
+            ->assertSessionMissing('admin_id');
+        $this->from(route('admin.login'))
+            ->post(route('admin.login.submit'), [
+                'login_id' => $credentials['login_id'],
+                'password' => $credentials['temporary_password'],
+            ])
+            ->assertRedirect(route('admin.login'))
+            ->assertSessionMissing('admin_id')
+            ->assertSessionHasErrors('login_id');
+        $this->post(route('admin.login.submit'), [
+            'login_id' => $credentials['login_id'],
+            'password' => 'NewPermanentPassword123!',
+        ])
+            ->assertRedirect(route('admin.dashboard'))
+            ->assertSessionHas('admin_id', $credentials['administrator_id']);
+    }
+
+    public function test_admin_can_log_out_while_a_password_change_is_required(): void
+    {
+        $creationResponse = $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->post(route('super-admin.administrators.store'), $this->validAccountData())
+            ->assertOk();
+        $credentials = $creationResponse->viewData('credentials');
+
+        $this->withSession(['admin_id' => $credentials['administrator_id']])
+            ->post(route('admin.logout'))
+            ->assertRedirect(route('admin.login'))
+            ->assertSessionMissing('admin_id');
     }
 
     public function test_notification_storage_failure_does_not_undo_administrator_creation(): void
@@ -266,13 +468,14 @@ class SuperAdminAdministratorManagementTest extends TestCase
 
         $this->withSession(['super_admin_id' => $this->superAdminId])
             ->post(route('super-admin.administrators.store'), $this->validAccountData())
-            ->assertRedirect(route('super-admin.administrators.show', 2))
-            ->assertSessionHas('success');
+            ->assertOk()
+            ->assertViewIs('super-admin.administrators.created');
 
         $this->assertDatabaseHas('administrator', [
             'admin_id' => 2,
-            'username' => 'new-admin',
+            'username' => 'marketadmin0001',
             'is_active' => true,
+            'must_change_password' => true,
         ]);
         $this->assertFalse(Schema::hasTable('notifications'));
     }
@@ -439,6 +642,13 @@ class SuperAdminAdministratorManagementTest extends TestCase
                 ->where('admin_id', $this->existingAdministratorId)
                 ->value('password_hash')
         ));
+        $this->assertDatabaseHas('administrator', [
+            'admin_id' => $this->existingAdministratorId,
+            'must_change_password' => false,
+        ]);
+        $this->withSession(['admin_id' => $this->existingAdministratorId])
+            ->get(route('admin.password.edit'))
+            ->assertRedirect(route('admin.dashboard'));
     }
 
     public function test_market_admin_login_rejects_wrong_role_malformed_ids_and_incorrect_passwords(): void
@@ -544,7 +754,7 @@ class SuperAdminAdministratorManagementTest extends TestCase
             ->post(route('super-admin.administrators.store'), $this->validAccountData());
 
         $administratorId = (int) DB::table('administrator')
-            ->where('username', 'new-admin')
+            ->where('username', 'marketadmin0001')
             ->value('admin_id');
 
         $this->withSession(['super_admin_id' => $this->superAdminId])
@@ -600,9 +810,6 @@ class SuperAdminAdministratorManagementTest extends TestCase
         return [
             'first_name' => 'New',
             'last_name' => 'Admin',
-            'username' => 'new-admin',
-            'password' => 'StrongPassword123!',
-            'password_confirmation' => 'StrongPassword123!',
         ];
     }
 }

@@ -17,6 +17,8 @@
                 @method('PUT')
             @endif
 
+            @error('account')<p class="field-error">{{ $message }}</p>@enderror
+
             <div class="form-grid">
                 @if ($isEditing)
                     <div class="form-field full">
@@ -24,7 +26,10 @@
                         <span class="form-help">{{ $administrator->loginId() }}</span>
                     </div>
                 @else
-                    <p class="form-help form-field full">A Login ID will be generated after the account is created.</p>
+                    <p class="form-help form-field full">
+                        The system will generate a unique username, Login ID, and temporary password.
+                        The administrator must change the temporary password at first sign-in.
+                    </p>
                 @endif
                 <div class="form-field">
                     <label for="first_name">First name</label>
@@ -36,24 +41,13 @@
                     <input id="last_name" name="last_name" type="text" maxlength="50" value="{{ old('last_name', $administrator->last_name) }}" autocomplete="family-name" required>
                     @error('last_name')<p class="field-error">{{ $message }}</p>@enderror
                 </div>
-                <div class="form-field full">
-                    <label for="username">Username</label>
-                    <input id="username" name="username" type="text" maxlength="50" value="{{ old('username', $administrator->username) }}" autocomplete="username" required>
-                    @error('username')<p class="field-error">{{ $message }}</p>@enderror
-                </div>
-
-                @unless ($isEditing)
-                    <div class="form-field">
-                        <label for="password">Password</label>
-                        <input id="password" name="password" type="password" minlength="12" maxlength="255" autocomplete="new-password" required>
-                        <span class="form-help">At least 12 characters with uppercase, lowercase, a number, and a symbol.</span>
-                        @error('password')<p class="field-error">{{ $message }}</p>@enderror
+                @if ($isEditing)
+                    <div class="form-field full">
+                        <label for="username">Username</label>
+                        <input id="username" name="username" type="text" maxlength="50" value="{{ old('username', $administrator->username) }}" autocomplete="username" required>
+                        @error('username')<p class="field-error">{{ $message }}</p>@enderror
                     </div>
-                    <div class="form-field">
-                        <label for="password_confirmation">Confirm password</label>
-                        <input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="255" autocomplete="new-password" required>
-                    </div>
-                @endunless
+                @endif
             </div>
 
             <div class="form-actions">

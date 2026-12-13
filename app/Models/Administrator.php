@@ -22,6 +22,7 @@ class Administrator extends Authenticatable
         'username',
         'password_hash',
         'is_active',
+        'must_change_password',
     ];
 
     protected $hidden = [
@@ -30,6 +31,7 @@ class Administrator extends Authenticatable
 
     protected $casts = [
         'is_active' => 'boolean',
+        'must_change_password' => 'boolean',
         'created_at' => 'datetime',
     ];
 

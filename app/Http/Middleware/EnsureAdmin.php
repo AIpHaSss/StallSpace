@@ -26,6 +26,17 @@ class EnsureAdmin
                 ]);
         }
 
+        if (
+            $administrator->must_change_password
+            && ! $request->routeIs(
+                'admin.password.edit',
+                'admin.password.update',
+                'admin.logout'
+            )
+        ) {
+            return redirect()->route('admin.password.edit');
+        }
+
         $request->attributes->set('administrator', $administrator);
 
         return $next($request);

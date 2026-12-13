@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Rules\PasswordByteLimit;
 use App\Support\SystemSettings;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
@@ -9,6 +10,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rules\Password;
 use Tests\TestCase;
 
 class SuperAdminSystemSettingsTest extends TestCase
@@ -35,6 +38,11 @@ class SuperAdminSystemSettingsTest extends TestCase
             'database/migrations/2026_12_08_000002_add_is_active_to_administrator_table.php'
         );
         $administratorStatusMigration->up();
+
+        $administratorPasswordMigration = require base_path(
+            'database/migrations/2026_12_14_000001_add_must_change_password_to_administrator_table.php'
+        );
+        $administratorPasswordMigration->up();
 
         $superAdminsMigration = require base_path(
             'database/migrations/2026_12_08_000001_create_super_admins_table.php'
@@ -243,7 +251,7 @@ class SuperAdminSystemSettingsTest extends TestCase
 
         $this->assertSame(16, app(SystemSettings::class)->minimumPasswordLength());
 
-        $this->asSuperAdmin()
+        $response = $this->asSuperAdmin()
             ->post(route('super-admin.administrators.store'), [
                 'first_name' => 'New',
                 'last_name' => 'Administrator',
@@ -251,25 +259,27 @@ class SuperAdminSystemSettingsTest extends TestCase
                 'password' => 'ShortPass123!',
                 'password_confirmation' => 'ShortPass123!',
             ])
-            ->assertSessionHasErrors('password');
+            ->assertOk()
+            ->assertViewIs('super-admin.administrators.created');
 
-        $this->assertDatabaseMissing('administrator', [
-            'username' => 'new-settings-admin',
-        ]);
-
-        $this->asSuperAdmin()
-            ->post(route('super-admin.administrators.store'), [
-                'first_name' => 'Byte',
-                'last_name' => 'Limited',
-                'username' => 'byte-limited-admin',
-                'password' => 'Aa1!'.str_repeat('x', 69),
-                'password_confirmation' => 'Aa1!'.str_repeat('x', 69),
-            ])
-            ->assertSessionHasErrors('password');
-
-        $this->assertDatabaseMissing('administrator', [
-            'username' => 'byte-limited-admin',
-        ]);
+        $credentials = $response->viewData('credentials');
+        $this->assertSame('marketadmin0001', $credentials['username']);
+        $this->assertGreaterThanOrEqual(16, strlen($credentials['temporary_password']));
+        $this->assertTrue(Validator::make(['password' => $credentials['temporary_password']], [
+            'password' => [
+                'required',
+                'string',
+                'max:255',
+                new PasswordByteLimit,
+                Password::min(16)->mixedCase()->numbers()->symbols(),
+            ],
+        ])->passes());
+        $this->assertTrue(Hash::check(
+            $credentials['temporary_password'],
+            DB::table('administrator')
+                ->where('admin_id', $credentials['administrator_id'])
+                ->value('password_hash')
+        ));
 
         $this->asSuperAdmin()
             ->patch(route('super-admin.settings.security'), [
@@ -278,6 +288,30 @@ class SuperAdminSystemSettingsTest extends TestCase
             ->assertRedirect(route('super-admin.settings.index'));
 
         $this->assertSame(72, app(SystemSettings::class)->minimumPasswordLength());
+
+        $response = $this->asSuperAdmin()
+            ->post(route('super-admin.administrators.store'), [
+                'first_name' => 'Byte',
+                'last_name' => 'Limited',
+                'username' => 'byte-limited-admin',
+                'password' => 'Aa1!'.str_repeat('x', 69),
+                'password_confirmation' => 'Aa1!'.str_repeat('x', 69),
+            ])
+            ->assertOk()
+            ->assertViewIs('super-admin.administrators.created');
+
+        $credentials = $response->viewData('credentials');
+        $this->assertSame('marketadmin0002', $credentials['username']);
+        $this->assertSame(72, strlen($credentials['temporary_password']));
+        $this->assertTrue(Validator::make(['password' => $credentials['temporary_password']], [
+            'password' => [
+                'required',
+                'string',
+                'max:255',
+                new PasswordByteLimit,
+                Password::min(72)->mixedCase()->numbers()->symbols(),
+            ],
+        ])->passes());
 
         $this->asSuperAdmin()
             ->patch(route('super-admin.settings.security'), [
