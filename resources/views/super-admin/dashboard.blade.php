@@ -46,7 +46,7 @@
         <article class="stat-card">
             <span class="stat-label">Your Super Admin account</span>
             <strong class="stat-value">{{ $superAdmin->is_active ? 'Active' : 'Inactive' }}</strong>
-            <span class="stat-note">Current account status</span>
+            <span class="stat-note">Login ID: {{ $superAdmin->loginId() }}</span>
         </article>
     </section>
 

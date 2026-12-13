@@ -7,6 +7,7 @@ use App\Models\Administrator;
 use App\Models\AuditLog;
 use App\Rules\PasswordByteLimit;
 use App\Support\AuditLogger;
+use App\Support\GeneratedLoginId;
 use App\Support\PortalNotificationService;
 use App\Support\SystemSettings;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -47,6 +48,12 @@ class AdministratorController extends Controller
                 $search->where('first_name', 'like', "%{$term}%")
                     ->orWhere('last_name', 'like', "%{$term}%")
                     ->orWhere('username', 'like', "%{$term}%");
+
+                $administratorId = GeneratedLoginId::parse($term, 'ADM');
+
+                if ($administratorId !== null) {
+                    $search->orWhere('admin_id', $administratorId);
+                }
             });
         }
 
@@ -138,7 +145,7 @@ class AdministratorController extends Controller
 
         return redirect()
             ->route('super-admin.administrators.show', $administrator->admin_id)
-            ->with('success', 'Market Administrator account created successfully.');
+            ->with('success', "Market Administrator account created successfully. Login ID: {$administrator->loginId()}");
     }
 
     public function show(int $administrator)

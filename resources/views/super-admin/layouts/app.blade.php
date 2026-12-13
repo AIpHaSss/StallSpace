@@ -14,6 +14,7 @@
             'initials' => strtoupper(substr($superAdmin->first_name, 0, 1).substr($superAdmin->last_name, 0, 1)),
             'name' => $superAdmin->first_name.' '.$superAdmin->last_name,
             'role' => 'Super Administrator',
+            'detail' => 'Login ID: '.$superAdmin->loginId(),
         ],
         'navigation' => [
             ['route' => 'super-admin.dashboard', 'label' => 'Dashboard', 'icon' => 'grid', 'active' => 'super-admin.dashboard'],

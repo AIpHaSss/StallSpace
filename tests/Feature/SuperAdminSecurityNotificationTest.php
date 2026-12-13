@@ -68,14 +68,14 @@ class SuperAdminSecurityNotificationTest extends TestCase
 
     public function test_market_administrator_failed_logins_notify_super_admins_once_at_the_threshold(): void
     {
-        $username = 'sensitive-market-username';
+        $loginId = 'ADM-9998';
         $password = 'SensitiveMarketPassword123!';
         $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.51']);
 
         for ($attempt = 0; $attempt < 5; $attempt++) {
             $this->from(route('admin.login'))
                 ->post(route('admin.login.submit'), [
-                    'username' => $username,
+                    'login_id' => $loginId,
                     'password' => $password,
                 ])
                 ->assertRedirect(route('admin.login'));
@@ -83,7 +83,7 @@ class SuperAdminSecurityNotificationTest extends TestCase
 
         $this->from(route('admin.login'))
             ->post(route('admin.login.submit'), [
-                'username' => $username,
+                'login_id' => $loginId,
                 'password' => $password,
             ])
             ->assertStatus(429);
@@ -91,7 +91,7 @@ class SuperAdminSecurityNotificationTest extends TestCase
         $this->assertThresholdNotifications(
             'security.failed_login_threshold',
             'Market Administrator',
-            $username,
+            $loginId,
             $password
         );
         $this->assertSame(
@@ -105,14 +105,14 @@ class SuperAdminSecurityNotificationTest extends TestCase
 
     public function test_super_admin_failed_logins_notify_super_admins_once_at_the_threshold(): void
     {
-        $username = 'sensitive-super-admin-username';
+        $loginId = 'SA-9998';
         $password = 'SensitiveSuperAdminPassword123!';
         $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.52']);
 
         for ($attempt = 0; $attempt < 5; $attempt++) {
             $this->from(route('super-admin.login'))
                 ->post(route('super-admin.login.submit'), [
-                    'username' => $username,
+                    'login_id' => $loginId,
                     'password' => $password,
                 ])
                 ->assertRedirect(route('super-admin.login'));
@@ -120,7 +120,7 @@ class SuperAdminSecurityNotificationTest extends TestCase
 
         $this->from(route('super-admin.login'))
             ->post(route('super-admin.login.submit'), [
-                'username' => $username,
+                'login_id' => $loginId,
                 'password' => $password,
             ])
             ->assertStatus(429);
@@ -128,7 +128,7 @@ class SuperAdminSecurityNotificationTest extends TestCase
         $this->assertThresholdNotifications(
             'security.failed_login_threshold',
             'Super Admin',
-            $username,
+            $loginId,
             $password
         );
         $this->assertSame(
@@ -172,7 +172,7 @@ class SuperAdminSecurityNotificationTest extends TestCase
     private function assertThresholdNotifications(
         string $category,
         string $accountLabel,
-        string $username,
+        string $loginId,
         string $password
     ): void {
         foreach ([$this->firstActiveSuperAdminId, $this->secondActiveSuperAdminId] as $superAdminId) {
@@ -189,7 +189,7 @@ class SuperAdminSecurityNotificationTest extends TestCase
             ], $notification->data['destination']);
 
             $payload = json_encode($notification->data);
-            $this->assertStringNotContainsString($username, $payload);
+            $this->assertStringNotContainsString($loginId, $payload);
             $this->assertStringNotContainsString($password, $payload);
             $this->assertStringNotContainsString('password_hash', $payload);
             $this->assertStringNotContainsString('session_id', $payload);

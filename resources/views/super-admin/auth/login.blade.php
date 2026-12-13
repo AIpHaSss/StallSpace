@@ -48,9 +48,9 @@
         <form method="POST" action="{{ route('super-admin.login.submit') }}">
             @csrf
             <div class="field">
-                <label for="username">Username</label>
-                <input id="username" name="username" type="text" value="{{ old('username') }}" autocomplete="username" maxlength="50" required autofocus>
-                @error('username')<p class="error">{{ $message }}</p>@enderror
+                <label for="login_id">Login ID</label>
+                <input id="login_id" name="login_id" type="text" value="{{ old('login_id') }}" placeholder="SA-0001" autocomplete="username" maxlength="13" required autofocus>
+                @error('login_id')<p class="error">{{ $message }}</p>@enderror
             </div>
             <div class="field">
                 <label for="password">Password</label>

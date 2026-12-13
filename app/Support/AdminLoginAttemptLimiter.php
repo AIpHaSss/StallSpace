@@ -12,12 +12,18 @@ class AdminLoginAttemptLimiter
 
     public static function key(Request $request): string
     {
-        return Str::lower(trim((string) $request->input('username', '')))
+        return Str::upper(trim((string) $request->input('login_id', '')))
             .'|'.$request->ip();
+    }
+
+    public static function ipKey(Request $request): string
+    {
+        return $request->ip() ?? 'unknown';
     }
 
     public static function clear(Request $request): void
     {
         RateLimiter::clear(md5(self::LIMITER_NAME.self::key($request)));
+        RateLimiter::clear(md5(self::LIMITER_NAME.self::ipKey($request)));
     }
 }

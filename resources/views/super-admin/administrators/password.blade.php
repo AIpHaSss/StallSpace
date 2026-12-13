@@ -9,7 +9,7 @@
     @include('super-admin.administrators._feedback')
 
     <section class="panel form-card">
-        <p>Account: <strong>{{ $administrator->first_name }} {{ $administrator->last_name }}</strong> · {{ $administrator->username }}</p>
+        <p>Account: <strong>{{ $administrator->first_name }} {{ $administrator->last_name }}</strong> · Login ID: {{ $administrator->loginId() }} · Username: {{ $administrator->username }}</p>
         <form method="POST" action="{{ route('super-admin.administrators.password.update', $administrator->admin_id) }}" data-loading>
             @csrf
             @method('PUT')

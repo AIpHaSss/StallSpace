@@ -18,8 +18,8 @@
     <div class="admin-toolbar">
         <form class="filter-form" method="GET" action="{{ route('super-admin.administrators.index') }}" data-loading>
             <div class="filter-field">
-                <label for="q">Search name or username</label>
-                <input id="q" name="q" type="search" value="{{ $search }}" maxlength="100" placeholder="Search administrators...">
+                <label for="q">Search name, username, or Login ID</label>
+                <input id="q" name="q" type="search" value="{{ $search }}" maxlength="100" placeholder="Search by name, username, or Login ID...">
             </div>
             <div class="filter-field">
                 <label for="status">Account status</label>
@@ -47,6 +47,7 @@
             <thead>
                 <tr>
                     <th scope="col">ID</th>
+                    <th scope="col">Login ID</th>
                     <th scope="col">First name</th>
                     <th scope="col">Last name</th>
                     <th scope="col">Username</th>
@@ -59,6 +60,7 @@
                 @forelse ($administrators as $administrator)
                     <tr>
                         <td>{{ $administrator->admin_id }}</td>
+                        <td>{{ $administrator->loginId() }}</td>
                         <td>{{ $administrator->first_name }}</td>
                         <td>{{ $administrator->last_name }}</td>
                         <td>{{ $administrator->username }}</td>
@@ -92,7 +94,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td class="empty-panel" colspan="7">
+                        <td class="empty-panel" colspan="8">
                             {{ $search !== '' || $status !== '' ? 'No administrators match these filters.' : 'No Market Administrator accounts have been created yet.' }}
                         </td>
                     </tr>

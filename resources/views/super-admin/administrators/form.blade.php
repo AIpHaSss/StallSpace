@@ -18,6 +18,14 @@
             @endif
 
             <div class="form-grid">
+                @if ($isEditing)
+                    <div class="form-field full">
+                        <label>Login ID</label>
+                        <span class="form-help">{{ $administrator->loginId() }}</span>
+                    </div>
+                @else
+                    <p class="form-help form-field full">A Login ID will be generated after the account is created.</p>
+                @endif
                 <div class="form-field">
                     <label for="first_name">First name</label>
                     <input id="first_name" name="first_name" type="text" maxlength="50" value="{{ old('first_name', $administrator->first_name) }}" autocomplete="given-name" required>

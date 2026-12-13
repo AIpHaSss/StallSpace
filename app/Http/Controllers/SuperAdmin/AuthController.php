@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\SuperAdmin;
 use App\Support\AuditLogger;
 use App\Support\FailedLoginNotificationDispatcher;
+use App\Support\GeneratedLoginId;
 use App\Support\SuperAdminLoginAttemptLimiter;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -31,11 +32,12 @@ class AuthController extends Controller
         FailedLoginNotificationDispatcher $failedLoginNotifications
     ) {
         $data = $request->validate([
-            'username' => ['required', 'string', 'max:50'],
+            'login_id' => ['required', 'string', 'max:20'],
             'password' => ['required', 'string'],
         ]);
 
-        $superAdmin = SuperAdmin::where('username', $data['username'])->first();
+        $superAdminId = GeneratedLoginId::parse($data['login_id'], 'SA');
+        $superAdmin = $superAdminId === null ? null : SuperAdmin::find($superAdminId);
 
         if (
             ! $superAdmin
@@ -50,8 +52,8 @@ class AuthController extends Controller
             );
 
             return back()
-                ->withErrors(['username' => 'These credentials do not match our records.'])
-                ->onlyInput('username');
+                ->withErrors(['login_id' => 'These credentials do not match our records.'])
+                ->onlyInput('login_id');
         }
 
         SuperAdminLoginAttemptLimiter::clear($request);

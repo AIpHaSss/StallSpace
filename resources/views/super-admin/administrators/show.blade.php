@@ -31,6 +31,10 @@
                 <dd>{{ $administrator->last_name }}</dd>
             </div>
             <div class="detail-item">
+                <dt>Login ID</dt>
+                <dd>{{ $administrator->loginId() }}</dd>
+            </div>
+            <div class="detail-item">
                 <dt>Username</dt>
                 <dd>{{ $administrator->username }}</dd>
             </div>

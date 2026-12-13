@@ -22,7 +22,7 @@ class EnsureAdmin
             return redirect()
                 ->route('admin.login')
                 ->withErrors([
-                    'username' => 'Your account is inactive or no longer available. Contact a Super Administrator.',
+                    'login_id' => 'Your account is inactive or no longer available. Contact a Super Administrator.',
                 ]);
         }
 

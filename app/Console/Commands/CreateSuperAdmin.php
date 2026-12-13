@@ -77,13 +77,13 @@ class CreateSuperAdmin extends Command
             return SymfonyCommand::FAILURE;
         }
 
-        SuperAdmin::create([
+        $superAdmin = SuperAdmin::create([
             ...$account,
             'password_hash' => Hash::make($password),
             'is_active' => true,
         ]);
 
-        $this->info('Super Administrator account created successfully.');
+        $this->info("Super Administrator account created successfully. Login ID: {$superAdmin->loginId()}");
 
         return SymfonyCommand::SUCCESS;
     }

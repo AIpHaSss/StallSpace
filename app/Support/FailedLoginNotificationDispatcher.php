@@ -2,11 +2,11 @@
 
 namespace App\Support;
 
-use App\Models\AuditLog;
 use App\Models\SuperAdmin;
 use App\Notifications\PortalDatabaseNotification;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Throwable;
@@ -37,39 +37,21 @@ class FailedLoginNotificationDispatcher
                 return;
             }
 
-            $username = Str::limit(
-                trim((string) $request->input('username', '')),
-                50,
-                ''
-            );
+            $loginId = Str::upper(trim((string) $request->input('login_id', '')));
             $ipAddress = $request->ip();
             $windowStart = now()->subMinutes(self::WINDOW_MINUTES);
-            $attempts = AuditLog::query()
-                ->where('actor_type', $actorType)
-                ->where('action', 'failed_login')
-                ->where('module', 'Authentication')
-                ->where('created_at', '>=', $windowStart)
-                ->when(
-                    $username === '',
-                    fn ($query) => $query->whereNull('username'),
-                    fn ($query) => $query->where('username', $username)
-                )
-                ->when(
-                    $ipAddress === null,
-                    fn ($query) => $query->whereNull('ip_address'),
-                    fn ($query) => $query->where('ip_address', $ipAddress)
-                )
-                ->count();
+            $fingerprint = hash_hmac(
+                'sha256',
+                $actorType.'|'.strtolower($loginId).'|'.(string) $ipAddress,
+                (string) config('app.key')
+            );
+            $attemptKey = 'failed-login-notification:'.$fingerprint;
+            RateLimiter::hit($attemptKey, self::WINDOW_MINUTES * 60);
 
-            if ($attempts !== self::THRESHOLD) {
+            if (RateLimiter::attempts($attemptKey) !== self::THRESHOLD) {
                 return;
             }
 
-            $fingerprint = hash_hmac(
-                'sha256',
-                $actorType.'|'.strtolower($username).'|'.(string) $ipAddress,
-                (string) config('app.key')
-            );
             $alreadyNotified = DB::table('notifications')
                 ->where('notifiable_type', SuperAdmin::class)
                 ->where('type', PortalDatabaseNotification::class)

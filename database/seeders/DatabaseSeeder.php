@@ -16,8 +16,7 @@ class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
-        // Demo admin login:
-        // Username: admin
+        // Demo admin Login ID is derived from its generated admin_id.
         // Password: password
 
         $admin = Administrator::create([

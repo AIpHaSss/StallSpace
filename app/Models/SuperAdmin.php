@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\GeneratedLoginId;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
@@ -42,5 +43,10 @@ class SuperAdmin extends Authenticatable
     public function getAuthPassword(): string
     {
         return $this->password_hash;
+    }
+
+    public function loginId(): ?string
+    {
+        return GeneratedLoginId::format('SA', $this->getKey());
     }
 }

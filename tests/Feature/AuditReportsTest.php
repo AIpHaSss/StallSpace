@@ -101,7 +101,7 @@ class AuditReportsTest extends TestCase
         ]);
 
         $this->post(route('admin.login.submit'), [
-            'username' => 'ari',
+            'login_id' => 'ADM-0001',
             'password' => 'private-password',
         ])->assertRedirect(route('admin.dashboard'));
 
@@ -210,7 +210,7 @@ class AuditReportsTest extends TestCase
         Schema::drop('audit_logs');
 
         $this->post(route('admin.login.submit'), [
-            'username' => 'ari',
+            'login_id' => 'ADM-0001',
             'password' => 'private-password',
         ])
             ->assertRedirect(route('admin.dashboard'))

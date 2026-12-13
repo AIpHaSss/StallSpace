@@ -230,6 +230,7 @@ class MarketStaffAuthenticationTest extends TestCase
         $this->assertDatabaseHas('audit_logs', [
             'actor_type' => 'market_staff',
             'actor_id' => $staffId,
+            'username' => 'active.staff',
             'action' => 'login',
             'module' => 'Authentication',
         ]);

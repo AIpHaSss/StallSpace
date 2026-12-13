@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\GeneratedLoginId;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
@@ -40,5 +41,10 @@ class Administrator extends Authenticatable
     public function getAuthPassword()
     {
         return $this->password_hash;
+    }
+
+    public function loginId(): ?string
+    {
+        return GeneratedLoginId::format('ADM', $this->getKey());
     }
 }

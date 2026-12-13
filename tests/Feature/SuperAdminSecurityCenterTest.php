@@ -109,7 +109,7 @@ class SuperAdminSecurityCenterTest extends TestCase
             'REMOTE_ADDR' => '198.51.100.15',
             'HTTP_USER_AGENT' => 'StallSpaceTestBrowser/1.0 password=SensitiveUserAgentSecret',
         ])->post(route('super-admin.login.submit'), [
-            'username' => 'security-owner',
+            'login_id' => 'SA-0001',
             'password' => 'SuperPassword123!',
         ])->assertRedirect(route('super-admin.dashboard'));
 
@@ -143,7 +143,7 @@ class SuperAdminSecurityCenterTest extends TestCase
             'REMOTE_ADDR' => '198.51.100.16',
             'HTTP_USER_AGENT' => 'FailedAttemptBrowser/2.0',
         ])->post(route('super-admin.login.submit'), [
-            'username' => 'unknown-owner',
+            'login_id' => 'SA-9999',
             'password' => 'NeverStoreThisPassword123!',
         ])->assertRedirect(route('super-admin.login'));
 
@@ -154,7 +154,7 @@ class SuperAdminSecurityCenterTest extends TestCase
 
         $this->assertSame('super_admin', $failure->actor_type);
         $this->assertNull($failure->actor_id);
-        $this->assertSame('unknown-owner', $failure->username);
+        $this->assertNull($failure->username);
         $this->assertSame('198.51.100.16', $failure->ip_address);
         $this->assertSame('FailedAttemptBrowser/2.0', $failure->user_agent);
         $this->assertStringNotContainsString('NeverStoreThisPassword123!', json_encode($failure));
@@ -168,7 +168,7 @@ class SuperAdminSecurityCenterTest extends TestCase
             'REMOTE_ADDR' => '203.0.113.21',
             'HTTP_USER_AGENT' => 'MarketBrowser/3.0',
         ])->post(route('admin.login.submit'), [
-            'username' => 'market-admin',
+            'login_id' => 'ADM-0001',
             'password' => 'AdminPassword123!',
         ])->assertRedirect(route('admin.dashboard'));
 
@@ -187,14 +187,14 @@ class SuperAdminSecurityCenterTest extends TestCase
             'REMOTE_ADDR' => '203.0.113.22',
             'HTTP_USER_AGENT' => 'MarketBrowser/3.0',
         ])->post(route('admin.login.submit'), [
-            'username' => 'not-a-market-account',
+            'login_id' => 'ADM-9999',
             'password' => 'WrongPassword123!',
         ])->assertRedirect(route('admin.login'));
 
         $this->assertDatabaseHas('audit_logs', [
             'actor_type' => 'admin',
             'actor_id' => null,
-            'username' => 'not-a-market-account',
+            'username' => null,
             'action' => 'failed_login',
             'ip_address' => '203.0.113.22',
         ]);
@@ -206,13 +206,13 @@ class SuperAdminSecurityCenterTest extends TestCase
             [
                 'route' => 'super-admin.login.submit',
                 'back' => 'super-admin.login',
-                'username' => 'limited-super-admin',
+                'login_id' => 'SA-9001',
                 'account_type' => 'super_admin',
             ],
             [
                 'route' => 'admin.login.submit',
                 'back' => 'admin.login',
-                'username' => 'limited-market-admin',
+                'login_id' => 'ADM-9001',
                 'account_type' => 'admin',
             ],
         ];
@@ -223,7 +223,7 @@ class SuperAdminSecurityCenterTest extends TestCase
             for ($attempt = 0; $attempt < 6; $attempt++) {
                 $response = $this->from(route($attemptGroup['back']))
                     ->post(route($attemptGroup['route']), [
-                        'username' => $attemptGroup['username'],
+                        'login_id' => $attemptGroup['login_id'],
                         'password' => 'IncorrectPassword123!',
                     ]);
 
@@ -238,7 +238,7 @@ class SuperAdminSecurityCenterTest extends TestCase
                 6,
                 DB::table('audit_logs')
                     ->where('actor_type', $attemptGroup['account_type'])
-                    ->where('username', $attemptGroup['username'])
+                    ->whereNull('username')
                     ->where('action', 'failed_login')
                     ->count()
             );

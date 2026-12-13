@@ -7,6 +7,7 @@ use App\Models\Administrator;
 use App\Support\AdminLoginAttemptLimiter;
 use App\Support\AuditLogger;
 use App\Support\FailedLoginNotificationDispatcher;
+use App\Support\GeneratedLoginId;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
@@ -27,11 +28,12 @@ class AuthController extends Controller
         FailedLoginNotificationDispatcher $failedLoginNotifications
     ) {
         $data = $request->validate([
-            'username' => ['required', 'string'],
+            'login_id' => ['required', 'string', 'max:20'],
             'password' => ['required', 'string'],
         ]);
 
-        $admin = Administrator::where('username', $data['username'])->first();
+        $administratorId = GeneratedLoginId::parse($data['login_id'], 'ADM');
+        $admin = $administratorId === null ? null : Administrator::find($administratorId);
         $inactive = $admin
             && Schema::hasColumn('administrator', 'is_active')
             && ! $admin->is_active;
@@ -44,7 +46,7 @@ class AuthController extends Controller
                 'market_administrator'
             );
 
-            return back()->withErrors(['username' => 'These credentials do not match our records.'])->onlyInput('username');
+            return back()->withErrors(['login_id' => 'These credentials do not match our records.'])->onlyInput('login_id');
         }
 
         AdminLoginAttemptLimiter::clear($request);

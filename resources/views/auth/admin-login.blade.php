@@ -8,9 +8,9 @@
     <form method="POST" action="{{ route('admin.login.submit') }}">
         @csrf
         <div class="field">
-            <label for="username">Username</label>
-            <input id="username" name="username" type="text" placeholder="Enter your username" value="{{ old('username') }}" autocomplete="username" required autofocus>
-            @error('username')<p class="field-error">{{ $message }}</p>@enderror
+            <label for="login_id">Login ID</label>
+            <input id="login_id" name="login_id" type="text" placeholder="ADM-0001" value="{{ old('login_id') }}" autocomplete="username" maxlength="14" required autofocus>
+            @error('login_id')<p class="field-error">{{ $message }}</p>@enderror
         </div>
         <div class="field" style="margin-bottom:6px">
             <label for="password">Password</label>

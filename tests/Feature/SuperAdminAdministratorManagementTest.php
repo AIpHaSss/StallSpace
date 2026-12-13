@@ -122,6 +122,7 @@ class SuperAdminAdministratorManagementTest extends TestCase
             ->get(route('super-admin.administrators.index'))
             ->assertOk()
             ->assertSeeText('Administrator Management')
+            ->assertSeeText('ADM-0001')
             ->assertSeeText('Market Admin 0')
             ->assertSeeText('Next');
 
@@ -136,9 +137,16 @@ class SuperAdminAdministratorManagementTest extends TestCase
             ->assertSeeText('Clear filters');
 
         $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->get(route('super-admin.administrators.index', ['q' => 'ADM-0001']))
+            ->assertOk()
+            ->assertSeeText('existing-admin')
+            ->assertSeeText('ADM-0001');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
             ->get(route('super-admin.administrators.show', $this->existingAdministratorId))
             ->assertOk()
             ->assertSeeText('Existing Administrator')
+            ->assertSeeText('ADM-0001')
             ->assertSeeText('existing-admin')
             ->assertSeeText('Account created')
             ->assertSeeText('Administrator signed in.')
@@ -153,12 +161,14 @@ class SuperAdminAdministratorManagementTest extends TestCase
             ->get(route('super-admin.administrators.edit', $this->existingAdministratorId))
             ->assertOk()
             ->assertSeeText('Update profile information')
+            ->assertSeeText('ADM-0001')
             ->assertDontSee('name="password"', false);
 
         $this->withSession(['super_admin_id' => $this->superAdminId])
             ->get(route('super-admin.administrators.password.edit', $this->existingAdministratorId))
             ->assertOk()
             ->assertSeeText('Confirm new password')
+            ->assertSeeText('ADM-0001')
             ->assertDontSee('OldPassword123!');
     }
 
@@ -192,7 +202,7 @@ class SuperAdminAdministratorManagementTest extends TestCase
         $this->withSession(['super_admin_id' => $this->superAdminId])
             ->post(route('super-admin.administrators.store'), $this->validAccountData())
             ->assertRedirect(route('super-admin.administrators.show', 2))
-            ->assertSessionHas('success');
+            ->assertSessionHas('success', 'Market Administrator account created successfully. Login ID: ADM-0002');
 
         $created = DB::table('administrator')->where('admin_id', 2)->first();
 
@@ -200,6 +210,10 @@ class SuperAdminAdministratorManagementTest extends TestCase
         $this->assertSame(1, (int) $created->is_active);
         $this->assertNotSame('StrongPassword123!', $created->password_hash);
         $this->assertTrue(Hash::check('StrongPassword123!', $created->password_hash));
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->get(route('super-admin.administrators.show', 2))
+            ->assertOk()
+            ->assertSeeText('ADM-0002');
 
         foreach ([$this->superAdminId, $this->secondSuperAdminId] as $superAdminId) {
             $notification = SuperAdmin::query()
@@ -359,7 +373,7 @@ class SuperAdminAdministratorManagementTest extends TestCase
             ->get(route('admin.dashboard'))
             ->assertRedirect(route('admin.login'))
             ->assertSessionMissing('admin_id')
-            ->assertSessionHasErrors('username');
+            ->assertSessionHasErrors('login_id');
 
         $deletedAdministratorId = DB::table('administrator')->insertGetId([
             'first_name' => 'Deleted',
@@ -383,12 +397,97 @@ class SuperAdminAdministratorManagementTest extends TestCase
             ->update(['is_active' => false]);
 
         $this->from(route('admin.login'))->post(route('admin.login.submit'), [
-            'username' => 'existing-admin',
+            'login_id' => 'ADM-0001',
             'password' => 'OldPassword123!',
         ])
             ->assertRedirect(route('admin.login'))
             ->assertSessionMissing('admin_id')
-            ->assertSessionHasErrors('username');
+            ->assertSessionHasErrors('login_id');
+    }
+
+    public function test_existing_market_admin_can_authenticate_with_derived_id_without_password_reset(): void
+    {
+        $passwordHash = DB::table('administrator')
+            ->where('admin_id', $this->existingAdministratorId)
+            ->value('password_hash');
+
+        $this->withSession([
+            'super_admin_id' => $this->superAdminId,
+            'vendor_id' => 28,
+        ]);
+        $previousSessionId = app('session.store')->getId();
+
+        $this->post(route('admin.login.submit'), [
+            'login_id' => 'ADM-0001',
+            'password' => 'OldPassword123!',
+        ])
+            ->assertRedirect(route('admin.dashboard'))
+            ->assertSessionHas('admin_id', $this->existingAdministratorId)
+            ->assertSessionHas('super_admin_id', $this->superAdminId)
+            ->assertSessionHas('vendor_id', 28);
+
+        $this->assertNotSame($previousSessionId, app('session.store')->getId());
+        $this->assertSame(
+            $passwordHash,
+            DB::table('administrator')
+                ->where('admin_id', $this->existingAdministratorId)
+                ->value('password_hash')
+        );
+        $this->assertTrue(Hash::check(
+            'OldPassword123!',
+            DB::table('administrator')
+                ->where('admin_id', $this->existingAdministratorId)
+                ->value('password_hash')
+        ));
+    }
+
+    public function test_market_admin_login_rejects_wrong_role_malformed_ids_and_incorrect_passwords(): void
+    {
+        foreach ([
+            'ADM-1',
+            'ADM-00001',
+            'SA-0001',
+            'existing-admin',
+        ] as $loginId) {
+            $this->withServerVariables(['REMOTE_ADDR' => inet_ntop(random_bytes(16))])
+                ->from(route('admin.login'))
+                ->post(route('admin.login.submit'), [
+                    'login_id' => $loginId,
+                    'password' => 'OldPassword123!',
+                ])
+                ->assertRedirect(route('admin.login'))
+                ->assertSessionMissing('admin_id')
+                ->assertSessionHasErrors('login_id');
+        }
+
+        $this->withServerVariables(['REMOTE_ADDR' => inet_ntop(random_bytes(16))])
+            ->from(route('admin.login'))
+            ->post(route('admin.login.submit'), [
+                'login_id' => 'ADM-0001',
+                'password' => 'incorrect-password',
+            ])
+            ->assertRedirect(route('admin.login'))
+            ->assertSessionMissing('admin_id')
+            ->assertSessionHasErrors('login_id');
+    }
+
+    public function test_market_admin_login_ids_above_four_digits_authenticate_without_truncation(): void
+    {
+        DB::table('administrator')->insert([
+            'admin_id' => 10000,
+            'first_name' => 'Large',
+            'last_name' => 'Identifier',
+            'username' => 'large-id-admin',
+            'password_hash' => Hash::make('LargeIdPassword123!'),
+            'is_active' => true,
+        ]);
+
+        $this->post(route('admin.login.submit'), [
+            'login_id' => 'ADM-10000',
+            'password' => 'LargeIdPassword123!',
+        ])
+            ->assertRedirect(route('admin.dashboard'))
+            ->assertSessionHas('admin_id', 10000);
     }
 
     public function test_super_admin_can_reset_password_with_confirmation_and_hashed_storage(): void
@@ -434,7 +533,7 @@ class SuperAdminAdministratorManagementTest extends TestCase
         );
 
         $this->post(route('admin.login.submit'), [
-            'username' => 'existing-admin',
+            'login_id' => 'ADM-0001',
             'password' => 'ResetPassword123!',
         ])->assertRedirect(route('admin.dashboard'));
     }

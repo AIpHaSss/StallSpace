@@ -252,35 +252,53 @@ class AppServiceProvider extends ServiceProvider
         });
 
         RateLimiter::for('admin-login', function (Request $request) {
-            return Limit::perMinute(5)
-                ->by(AdminLoginAttemptLimiter::key($request))
-                ->after(fn () => $request->attributes->get('admin_login_failed') === true)
-                ->response(function (Request $request, array $headers) {
-                    $retryAfter = (int) ($headers['Retry-After'] ?? 60);
-                    AuditLogger::recordFailedLogin($request, 'market_administrator');
+            $failed = fn () => $request->attributes->get('admin_login_failed') === true;
+            $response = function (Request $request, array $headers) {
+                $retryAfter = (int) ($headers['Retry-After'] ?? 60);
+                AuditLogger::recordFailedLogin($request, 'market_administrator');
 
-                    return response()->view('auth.admin-login', [
-                        'errors' => (new ViewErrorBag)->put('default', new MessageBag([
-                            'username' => "Too many login attempts. Please try again in {$retryAfter} seconds.",
-                        ])),
-                    ], 429, $headers);
-                });
+                return response()->view('auth.admin-login', [
+                    'errors' => (new ViewErrorBag)->put('default', new MessageBag([
+                        'login_id' => "Too many login attempts. Please try again in {$retryAfter} seconds.",
+                    ])),
+                ], 429, $headers);
+            };
+
+            return [
+                Limit::perMinute(5)
+                    ->by(AdminLoginAttemptLimiter::key($request))
+                    ->after($failed)
+                    ->response($response),
+                Limit::perMinute(10)
+                    ->by(AdminLoginAttemptLimiter::ipKey($request))
+                    ->after($failed)
+                    ->response($response),
+            ];
         });
 
         RateLimiter::for('super-admin-login', function (Request $request) {
-            return Limit::perMinute(5)
-                ->by(SuperAdminLoginAttemptLimiter::key($request))
-                ->after(fn () => $request->attributes->get('super_admin_login_failed') === true)
-                ->response(function (Request $request, array $headers) {
-                    $retryAfter = (int) ($headers['Retry-After'] ?? 60);
-                    AuditLogger::recordFailedLogin($request, 'super_admin');
+            $failed = fn () => $request->attributes->get('super_admin_login_failed') === true;
+            $response = function (Request $request, array $headers) {
+                $retryAfter = (int) ($headers['Retry-After'] ?? 60);
+                AuditLogger::recordFailedLogin($request, 'super_admin');
 
-                    return response()->view('super-admin.auth.login', [
-                        'errors' => (new ViewErrorBag)->put('default', new MessageBag([
-                            'username' => "Too many login attempts. Please try again in {$retryAfter} seconds.",
-                        ])),
-                    ], 429, $headers);
-                });
+                return response()->view('super-admin.auth.login', [
+                    'errors' => (new ViewErrorBag)->put('default', new MessageBag([
+                        'login_id' => "Too many login attempts. Please try again in {$retryAfter} seconds.",
+                    ])),
+                ], 429, $headers);
+            };
+
+            return [
+                Limit::perMinute(5)
+                    ->by(SuperAdminLoginAttemptLimiter::key($request))
+                    ->after($failed)
+                    ->response($response),
+                Limit::perMinute(10)
+                    ->by(SuperAdminLoginAttemptLimiter::ipKey($request))
+                    ->after($failed)
+                    ->response($response),
+            ];
         });
 
         RateLimiter::for('market-staff-login', function (Request $request) {
