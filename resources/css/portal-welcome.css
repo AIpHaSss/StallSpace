@@ -1,0 +1,124 @@
+.portal-welcome {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 24px;
+    min-width: 0;
+    margin-bottom: 23px;
+    padding: 23px 27px;
+    overflow: hidden;
+    border-radius: 16px;
+    background: linear-gradient(110deg, var(--color-primary), var(--color-secondary));
+    color: var(--color-on-primary);
+    box-shadow: 0 10px 25px rgba(26, 72, 48, .12);
+}
+
+.portal-welcome__content {
+    min-width: 0;
+}
+
+.portal-welcome__eyebrow {
+    margin: 0 0 7px;
+    color: var(--color-on-primary-muted);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+}
+
+.portal-welcome .portal-welcome__title {
+    margin: 0;
+    color: var(--color-on-primary);
+    font-size: clamp(20px, 2.2vw, 23px);
+    font-weight: 900;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.portal-welcome__description {
+    max-width: 760px;
+    margin: 5px 0 0;
+    color: var(--color-on-primary-muted);
+    font-size: 13px;
+    line-height: 1.55;
+}
+
+.portal-welcome__meta {
+    margin: 9px 0 0;
+    color: var(--color-on-primary-subtle);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.portal-welcome__side {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 18px;
+}
+
+.portal-welcome__mark {
+    display: grid;
+    width: 82px;
+    height: 82px;
+    flex: none;
+    place-items: center;
+    border: 1px solid rgba(255, 255, 255, .18);
+    border-radius: 24px;
+    background: rgba(255, 255, 255, .1);
+    color: rgba(255, 255, 255, .88);
+    font-size: 34px;
+    font-weight: 900;
+    letter-spacing: -.04em;
+    white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+    .portal-welcome {
+        gap: 18px;
+        padding: 21px;
+    }
+
+    .portal-welcome__mark {
+        width: 68px;
+        height: 68px;
+        border-radius: 20px;
+    }
+}
+
+@media (max-width: 560px) {
+    .portal-welcome {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+        padding: 19px;
+    }
+
+    .portal-welcome__side {
+        justify-content: space-between;
+    }
+
+    .portal-welcome__mark {
+        width: 58px;
+        height: 58px;
+        border-radius: 18px;
+        font-size: 28px;
+    }
+}
+
+@media (max-width: 390px) {
+    .portal-welcome__side {
+        gap: 12px;
+    }
+
+    .portal-welcome__mark {
+        width: 52px;
+        height: 52px;
+        border-radius: 16px;
+        font-size: 25px;
+    }
+}
+
+body.app-vendor .vendor-dashboard .portal-welcome {
+    margin-bottom: 0;
+}

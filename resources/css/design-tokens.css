@@ -1,0 +1,41 @@
+:root {
+    color-scheme: light;
+
+    --color-primary: #1B3B2D;
+    --color-secondary: #2F6A4B;
+    --color-accent: #C58A2B;
+
+    --color-background: #F4F6F2;
+    --color-surface: #FFFFFF;
+    --color-text-primary: #173326;
+    --color-text-secondary: #6C7B71;
+    --color-border: #DDE5DF;
+    --color-on-primary: #FFFFFF;
+    --color-on-primary-muted: #D7E5DD;
+    --color-on-primary-subtle: #A9BEB2;
+
+    --color-button-primary-background: var(--color-primary);
+    --color-button-primary-hover: var(--color-secondary);
+    --color-button-primary-text: var(--color-surface);
+    --color-button-secondary-background: var(--color-surface);
+    --color-button-secondary-hover: var(--color-success-background);
+    --color-button-secondary-text: var(--color-primary);
+    --color-button-secondary-border: var(--color-border);
+    --color-button-danger-background: var(--color-danger-text);
+    --color-button-danger-hover: #74241F;
+    --color-button-danger-text: var(--color-surface);
+    --color-focus-border: var(--color-secondary);
+    --color-focus-ring: rgba(47, 106, 75, 0.18);
+
+    --color-success-text: #237A4B;
+    --color-success-background: #E7F3EA;
+    --color-warning-text: #7A5D10;
+    --color-warning-background: #FFF3D4;
+    --color-danger-text: #8A2F25;
+    --color-danger-background: #FBE8E5;
+    --color-information-text: #315D83;
+    --color-information-background: #E8F0FA;
+
+    --color-neutral-text: #5E6B64;
+    --color-neutral-background: #EDF1EE;
+}

@@ -1,0 +1,93 @@
+
+# ==========================================
+# LARAVEL / STALLSPACE - GIT IGNORE
+# ==========================================
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+!.env.testing.example
+
+# Logs
+*.log
+/storage/logs/*
+!/storage/logs/.gitignore
+
+# Dependencies
+/vendor/
+/node_modules/
+
+# Laravel generated files
+/public/build/
+/public/hot
+/public/storage
+/bootstrap/cache/*
+!/bootstrap/cache/.gitignore
+
+# Private application storage
+/storage/app/private/
+/storage/app/backups/
+/storage/app/private/backups/
+
+# Laravel runtime files
+/storage/framework/cache/*
+!/storage/framework/cache/.gitignore
+/storage/framework/sessions/*
+!/storage/framework/sessions/.gitignore
+/storage/framework/testing/*
+!/storage/framework/testing/.gitignore
+/storage/framework/views/*
+!/storage/framework/views/.gitignore
+
+# Laravel keys and runtime data
+/storage/*.key
+/storage/pail
+
+# Database files and backups
+*.sqlite
+*.sqlite3
+*.db
+*.sql
+*.sql.gz
+*.dump
+*.bak
+
+# PHPUnit / testing
+/.phpunit.cache
+.phpunit.result.cache
+.phpunit-watcher.yml
+
+# IDE and editor settings
+/.idea/
+/.fleet/
+/.vscode/
+/.nova/
+/.zed/
+.phpactor.json
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+
+# Composer local authentication
+/auth.json
+
+# Homestead
+Homestead.json
+Homestead.yaml
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+*.orig
+*.old
+*.backup
+
+# ==========================================
+# END
+# ==========================================

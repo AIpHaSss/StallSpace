@@ -1,0 +1,104 @@
+.stallspace-pagination {
+    display: flex;
+    width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    margin-top: 14px;
+}
+
+.stallspace-pagination-summary {
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+}
+
+.stallspace-pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    margin: 0;
+}
+
+.stallspace-pager a,
+.stallspace-pager button,
+.stallspace-pager .current,
+.stallspace-pager .disabled,
+.stallspace-pager .ellipsis {
+    display: inline-flex;
+    min-width: 38px;
+    min-height: 38px;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 11px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    color: var(--color-text-primary);
+    background: var(--color-surface);
+    font: inherit;
+    font-size: 12px;
+    line-height: 1;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.stallspace-pager a:hover,
+.stallspace-pager button:not(:disabled):not(.current):hover {
+    border-color: var(--color-secondary);
+    background: var(--color-success-background);
+}
+
+.stallspace-pager a:focus-visible,
+.stallspace-pager button:focus-visible {
+    outline: 3px solid var(--color-focus-ring);
+    outline-offset: 2px;
+}
+
+.stallspace-pager button {
+    cursor: pointer;
+}
+
+.stallspace-pager .current {
+    border-color: var(--color-primary);
+    color: var(--color-on-primary);
+    background: var(--color-primary);
+    font-weight: 700;
+}
+
+.stallspace-pager .disabled,
+.stallspace-pager button:disabled {
+    color: var(--color-text-secondary);
+    background: var(--color-background);
+    cursor: not-allowed;
+}
+
+.stallspace-pager .ellipsis {
+    min-width: 20px;
+    padding-right: 3px;
+    padding-left: 3px;
+    border-color: transparent;
+    background: transparent;
+}
+
+.reservation-stall-page-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+}
+
+@media (max-width: 640px) {
+    .stallspace-pagination {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .stallspace-pager {
+        justify-content: flex-start;
+    }
+}

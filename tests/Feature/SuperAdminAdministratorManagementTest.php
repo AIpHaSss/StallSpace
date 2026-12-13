@@ -1,0 +1,509 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\SuperAdmin;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
+use Tests\TestCase;
+
+class SuperAdminAdministratorManagementTest extends TestCase
+{
+    private int $superAdminId;
+
+    private int $secondSuperAdminId;
+
+    private int $inactiveSuperAdminId;
+
+    private int $existingAdministratorId;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Schema::create('administrator', function (Blueprint $table): void {
+            $table->increments('admin_id');
+            $table->string('first_name', 50);
+            $table->string('last_name', 50);
+            $table->string('username', 50)->unique();
+            $table->string('password_hash', 255);
+            $table->timestamp('created_at')->nullable()->useCurrent();
+        });
+
+        $this->existingAdministratorId = DB::table('administrator')->insertGetId([
+            'first_name' => 'Existing',
+            'last_name' => 'Administrator',
+            'username' => 'existing-admin',
+            'password_hash' => Hash::make('OldPassword123!'),
+        ]);
+
+        $statusMigration = require base_path(
+            'database/migrations/2026_12_08_000002_add_is_active_to_administrator_table.php'
+        );
+        $statusMigration->up();
+
+        $superAdminsMigration = require base_path(
+            'database/migrations/2026_12_08_000001_create_super_admins_table.php'
+        );
+        $superAdminsMigration->up();
+
+        $auditLogsMigration = require base_path(
+            'database/migrations/2026_12_02_011700_create_audit_logs_table.php'
+        );
+        $auditLogsMigration->up();
+
+        $this->superAdminId = DB::table('super_admins')->insertGetId([
+            'first_name' => 'Sam',
+            'last_name' => 'Owner',
+            'username' => 'sam-owner',
+            'password_hash' => Hash::make('SuperPassword123!'),
+            'is_active' => true,
+        ]);
+        $this->secondSuperAdminId = DB::table('super_admins')->insertGetId([
+            'first_name' => 'Taylor',
+            'last_name' => 'Owner',
+            'username' => 'taylor-owner',
+            'password_hash' => Hash::make('AnotherSuperPassword123!'),
+            'is_active' => true,
+        ]);
+        $this->inactiveSuperAdminId = DB::table('super_admins')->insertGetId([
+            'first_name' => 'Inactive',
+            'last_name' => 'Owner',
+            'username' => 'inactive-owner',
+            'password_hash' => Hash::make('InactiveSuperPassword123!'),
+            'is_active' => false,
+        ]);
+
+        $notificationsMigration = require base_path(
+            'database/migrations/2026_12_08_160700_create_notifications_table.php'
+        );
+        $notificationsMigration->up();
+    }
+
+    protected function tearDown(): void
+    {
+        Schema::dropIfExists('notifications');
+        Schema::dropIfExists('audit_logs');
+        Schema::dropIfExists('super_admins');
+        Schema::dropIfExists('administrator');
+
+        parent::tearDown();
+    }
+
+    public function test_super_admin_can_search_filter_paginate_and_view_administrator_accounts(): void
+    {
+        $this->assertDatabaseHas('administrator', [
+            'admin_id' => $this->existingAdministratorId,
+            'is_active' => true,
+        ]);
+        DB::table('audit_logs')->insert([
+            'actor_type' => 'admin',
+            'actor_id' => $this->existingAdministratorId,
+            'actor_name' => 'Existing Administrator',
+            'action' => 'login',
+            'module' => 'Authentication',
+            'description' => 'Administrator signed in.',
+            'created_at' => now(),
+        ]);
+
+        for ($index = 0; $index < 16; $index++) {
+            DB::table('administrator')->insert([
+                'first_name' => 'Market',
+                'last_name' => 'Admin '.$index,
+                'username' => 'market-admin-'.$index,
+                'password_hash' => Hash::make('OldPassword123!'),
+                'is_active' => $index % 2 === 0,
+            ]);
+        }
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->get(route('super-admin.administrators.index'))
+            ->assertOk()
+            ->assertSeeText('Administrator Management')
+            ->assertSeeText('Market Admin 0')
+            ->assertSeeText('Next');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->get(route('super-admin.administrators.index', [
+                'q' => 'Market Admin 1',
+                'status' => 'inactive',
+            ]))
+            ->assertOk()
+            ->assertSeeText('market-admin-1')
+            ->assertDontSeeText('market-admin-10')
+            ->assertSeeText('Clear filters');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->get(route('super-admin.administrators.show', $this->existingAdministratorId))
+            ->assertOk()
+            ->assertSeeText('Existing Administrator')
+            ->assertSeeText('existing-admin')
+            ->assertSeeText('Account created')
+            ->assertSeeText('Administrator signed in.')
+            ->assertDontSeeText('OldPassword123!');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->get(route('super-admin.administrators.create'))
+            ->assertOk()
+            ->assertSeeText('Create an active Market Administrator account');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->get(route('super-admin.administrators.edit', $this->existingAdministratorId))
+            ->assertOk()
+            ->assertSeeText('Update profile information')
+            ->assertDontSee('name="password"', false);
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->get(route('super-admin.administrators.password.edit', $this->existingAdministratorId))
+            ->assertOk()
+            ->assertSeeText('Confirm new password')
+            ->assertDontSee('OldPassword123!');
+    }
+
+    public function test_dashboard_counts_administrator_statuses_after_the_migration(): void
+    {
+        DB::table('administrator')->insert([
+            'first_name' => 'Inactive',
+            'last_name' => 'Administrator',
+            'username' => 'inactive-admin',
+            'password_hash' => Hash::make('OldPassword123!'),
+            'is_active' => false,
+        ]);
+
+        $response = $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->get(route('super-admin.dashboard'))
+            ->assertOk();
+
+        $html = $response->getContent();
+        $this->assertMatchesRegularExpression(
+            '/<span class="stat-label">Active Administrators<\\/span>\\s*<strong class="stat-value unavailable">\\s*1\\s*<\\/strong>/s',
+            $html
+        );
+        $this->assertMatchesRegularExpression(
+            '/<span class="stat-label">Inactive Administrators<\\/span>\\s*<strong class="stat-value unavailable">\\s*1\\s*<\\/strong>/s',
+            $html
+        );
+    }
+
+    public function test_super_admin_can_create_an_active_account_and_duplicate_usernames_are_rejected(): void
+    {
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->post(route('super-admin.administrators.store'), $this->validAccountData())
+            ->assertRedirect(route('super-admin.administrators.show', 2))
+            ->assertSessionHas('success');
+
+        $created = DB::table('administrator')->where('admin_id', 2)->first();
+
+        $this->assertSame('new-admin', $created->username);
+        $this->assertSame(1, (int) $created->is_active);
+        $this->assertNotSame('StrongPassword123!', $created->password_hash);
+        $this->assertTrue(Hash::check('StrongPassword123!', $created->password_hash));
+
+        foreach ([$this->superAdminId, $this->secondSuperAdminId] as $superAdminId) {
+            $notification = SuperAdmin::query()
+                ->findOrFail($superAdminId)
+                ->notifications()
+                ->sole();
+            $this->assertSame('administrator.account.created', $notification->data['event_type']);
+            $this->assertStringContainsString('created and activated', $notification->data['message']);
+            $this->assertSame([
+                'route' => 'super-admin.administrators.show',
+                'parameters' => ['administrator' => 2],
+            ], $notification->data['destination']);
+            $payload = json_encode($notification->data);
+            $this->assertStringNotContainsString('StrongPassword123!', $payload);
+            $this->assertStringNotContainsString($created->password_hash, $payload);
+        }
+        $this->assertSame(
+            0,
+            SuperAdmin::query()->findOrFail($this->inactiveSuperAdminId)->notifications()->count()
+        );
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->from(route('super-admin.administrators.create'))
+            ->post(route('super-admin.administrators.store'), array_merge(
+                $this->validAccountData(),
+                [
+                    'username' => 'short-password-admin',
+                    'password' => 'short123!',
+                    'password_confirmation' => 'short123!',
+                ]
+            ))
+            ->assertRedirect(route('super-admin.administrators.create'))
+            ->assertSessionHasErrors('password');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->from(route('super-admin.administrators.create'))
+            ->post(route('super-admin.administrators.store'), array_merge(
+                $this->validAccountData(),
+                ['username' => 'existing-admin']
+            ))
+            ->assertRedirect(route('super-admin.administrators.create'))
+            ->assertSessionHasErrors('username');
+
+        $this->assertSame(2, DB::table('administrator')->count());
+    }
+
+    public function test_notification_storage_failure_does_not_undo_administrator_creation(): void
+    {
+        Schema::dropIfExists('notifications');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->post(route('super-admin.administrators.store'), $this->validAccountData())
+            ->assertRedirect(route('super-admin.administrators.show', 2))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('administrator', [
+            'admin_id' => 2,
+            'username' => 'new-admin',
+            'is_active' => true,
+        ]);
+        $this->assertFalse(Schema::hasTable('notifications'));
+    }
+
+    public function test_super_admin_can_edit_profile_without_changing_the_password(): void
+    {
+        $passwordHash = DB::table('administrator')
+            ->where('admin_id', $this->existingAdministratorId)
+            ->value('password_hash');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->from(route('super-admin.administrators.edit', $this->existingAdministratorId))
+            ->put(route('super-admin.administrators.update', $this->existingAdministratorId), [
+                'first_name' => 'Updated',
+                'last_name' => 'Administrator',
+                'username' => 'updated-admin',
+            ])
+            ->assertRedirect(route('super-admin.administrators.show', $this->existingAdministratorId))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('administrator', [
+            'admin_id' => $this->existingAdministratorId,
+            'first_name' => 'Updated',
+            'username' => 'updated-admin',
+            'password_hash' => $passwordHash,
+        ]);
+
+        DB::table('administrator')->insert([
+            'first_name' => 'Other',
+            'last_name' => 'Administrator',
+            'username' => 'reserved-name',
+            'password_hash' => Hash::make('OldPassword123!'),
+            'is_active' => true,
+        ]);
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->from(route('super-admin.administrators.edit', $this->existingAdministratorId))
+            ->put(route('super-admin.administrators.update', $this->existingAdministratorId), [
+                'first_name' => 'Updated',
+                'last_name' => 'Administrator',
+                'username' => 'reserved-name',
+            ])
+            ->assertRedirect(route('super-admin.administrators.edit', $this->existingAdministratorId))
+            ->assertSessionHasErrors('username');
+    }
+
+    public function test_super_admin_can_activate_and_deactivate_accounts_and_sessions_are_revoked(): void
+    {
+        DB::table('administrator')
+            ->where('admin_id', $this->existingAdministratorId)
+            ->update(['is_active' => false]);
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->patch(route('super-admin.administrators.status', $this->existingAdministratorId), [
+                'is_active' => 1,
+            ])
+            ->assertRedirect(route('super-admin.administrators.show', $this->existingAdministratorId))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('administrator', [
+            'admin_id' => $this->existingAdministratorId,
+            'is_active' => true,
+        ]);
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->patch(route('super-admin.administrators.status', $this->existingAdministratorId), [
+                'is_active' => 0,
+            ])
+            ->assertRedirect(route('super-admin.administrators.show', $this->existingAdministratorId))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('administrator', [
+            'admin_id' => $this->existingAdministratorId,
+            'is_active' => false,
+        ]);
+        foreach ([$this->superAdminId, $this->secondSuperAdminId] as $superAdminId) {
+            $notifications = SuperAdmin::query()
+                ->findOrFail($superAdminId)
+                ->notifications()
+                ->get();
+            $this->assertCount(2, $notifications);
+            $categories = $notifications
+                ->map(fn ($notification): string => $notification->data['event_type'])
+                ->sort()
+                ->values()
+                ->all();
+            $this->assertSame([
+                'administrator.account.activated',
+                'administrator.account.deactivated',
+            ], $categories);
+        }
+        $this->assertSame(
+            0,
+            SuperAdmin::query()->findOrFail($this->inactiveSuperAdminId)->notifications()->count()
+        );
+
+        $this->withSession(['admin_id' => $this->existingAdministratorId])
+            ->get(route('admin.dashboard'))
+            ->assertRedirect(route('admin.login'))
+            ->assertSessionMissing('admin_id')
+            ->assertSessionHasErrors('username');
+
+        $deletedAdministratorId = DB::table('administrator')->insertGetId([
+            'first_name' => 'Deleted',
+            'last_name' => 'Administrator',
+            'username' => 'deleted-admin',
+            'password_hash' => Hash::make('OldPassword123!'),
+            'is_active' => true,
+        ]);
+        DB::table('administrator')->where('admin_id', $deletedAdministratorId)->delete();
+
+        $this->withSession(['admin_id' => $deletedAdministratorId])
+            ->get(route('admin.dashboard'))
+            ->assertRedirect(route('admin.login'))
+            ->assertSessionMissing('admin_id');
+    }
+
+    public function test_inactive_administrators_cannot_log_in(): void
+    {
+        DB::table('administrator')
+            ->where('admin_id', $this->existingAdministratorId)
+            ->update(['is_active' => false]);
+
+        $this->from(route('admin.login'))->post(route('admin.login.submit'), [
+            'username' => 'existing-admin',
+            'password' => 'OldPassword123!',
+        ])
+            ->assertRedirect(route('admin.login'))
+            ->assertSessionMissing('admin_id')
+            ->assertSessionHasErrors('username');
+    }
+
+    public function test_super_admin_can_reset_password_with_confirmation_and_hashed_storage(): void
+    {
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->from(route('super-admin.administrators.password.edit', $this->existingAdministratorId))
+            ->put(route('super-admin.administrators.password.update', $this->existingAdministratorId), [
+                'password' => 'ResetPassword123!',
+                'password_confirmation' => 'DifferentPassword123!',
+            ])
+            ->assertRedirect(route('super-admin.administrators.password.edit', $this->existingAdministratorId))
+            ->assertSessionHasErrors('password');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->put(route('super-admin.administrators.password.update', $this->existingAdministratorId), [
+                'password' => 'ResetPassword123!',
+                'password_confirmation' => 'ResetPassword123!',
+            ])
+            ->assertRedirect(route('super-admin.administrators.show', $this->existingAdministratorId))
+            ->assertSessionHas('success');
+
+        $passwordHash = DB::table('administrator')
+            ->where('admin_id', $this->existingAdministratorId)
+            ->value('password_hash');
+
+        $this->assertNotSame('ResetPassword123!', $passwordHash);
+        $this->assertTrue(Hash::check('ResetPassword123!', $passwordHash));
+
+        foreach ([$this->superAdminId, $this->secondSuperAdminId] as $superAdminId) {
+            $notification = SuperAdmin::query()
+                ->findOrFail($superAdminId)
+                ->notifications()
+                ->sole();
+            $this->assertSame('administrator.account.password_reset', $notification->data['event_type']);
+            $payload = json_encode($notification->data);
+            $this->assertStringNotContainsString('ResetPassword123!', $payload);
+            $this->assertStringNotContainsString($passwordHash, $payload);
+            $this->assertStringNotContainsString('password_hash', $payload);
+        }
+        $this->assertSame(
+            0,
+            SuperAdmin::query()->findOrFail($this->inactiveSuperAdminId)->notifications()->count()
+        );
+
+        $this->post(route('admin.login.submit'), [
+            'username' => 'existing-admin',
+            'password' => 'ResetPassword123!',
+        ])->assertRedirect(route('admin.dashboard'));
+    }
+
+    public function test_all_management_actions_are_audited_with_super_admin_actor_and_account_id(): void
+    {
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->post(route('super-admin.administrators.store'), $this->validAccountData());
+
+        $administratorId = (int) DB::table('administrator')
+            ->where('username', 'new-admin')
+            ->value('admin_id');
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->put(route('super-admin.administrators.update', $administratorId), [
+                'first_name' => 'New',
+                'last_name' => 'Admin Updated',
+                'username' => 'new-admin-updated',
+            ]);
+
+        foreach ([false, true] as $isActive) {
+            $this->withSession(['super_admin_id' => $this->superAdminId])
+                ->patch(route('super-admin.administrators.status', $administratorId), [
+                    'is_active' => $isActive,
+                ]);
+        }
+
+        $this->withSession(['super_admin_id' => $this->superAdminId])
+            ->put(route('super-admin.administrators.password.update', $administratorId), [
+                'password' => 'ResetPassword123!',
+                'password_confirmation' => 'ResetPassword123!',
+            ]);
+
+        foreach (['created', 'updated', 'deactivated', 'activated', 'password_reset'] as $action) {
+            $this->assertDatabaseHas('audit_logs', [
+                'actor_type' => 'super_admin',
+                'actor_id' => $this->superAdminId,
+                'action' => $action,
+                'module' => 'Administrator Management',
+                'affected_record_id' => (string) $administratorId,
+            ]);
+        }
+    }
+
+    public function test_unauthenticated_and_market_administrator_sessions_cannot_access_management(): void
+    {
+        $this->get(route('super-admin.administrators.index'))
+            ->assertRedirect(route('super-admin.login'));
+
+        $this->get(route('super-admin.administrators.create'))
+            ->assertRedirect(route('super-admin.login'));
+
+        $this->withSession(['admin_id' => $this->existingAdministratorId])
+            ->get(route('super-admin.administrators.index'))
+            ->assertRedirect(route('super-admin.login'));
+
+        $this->withSession(['admin_id' => $this->existingAdministratorId])
+            ->post(route('super-admin.administrators.store'), $this->validAccountData())
+            ->assertRedirect(route('super-admin.login'));
+    }
+
+    private function validAccountData(): array
+    {
+        return [
+            'first_name' => 'New',
+            'last_name' => 'Admin',
+            'username' => 'new-admin',
+            'password' => 'StrongPassword123!',
+            'password_confirmation' => 'StrongPassword123!',
+        ];
+    }
+}
