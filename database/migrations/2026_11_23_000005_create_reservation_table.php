@@ -1,4 +1,3 @@
-
 <?php
 
 use Illuminate\Database\Migrations\Migration;
@@ -10,11 +9,18 @@ return new class extends Migration {
     {
         Schema::create('reservation', function (Blueprint $t) {
             $t->integer('reservation_id')->autoIncrement();
-            $t->primary('reservation_id');
+
+            // Avoid duplicate primary-key declaration on SQLite.
+            if (Schema::getConnection()->getDriverName() !== 'sqlite') {
+                $t->primary('reservation_id');
+            }
 
             $t->integer('vendor_id');
             $t->integer('stall_id');
+
+            // Must match market_staff.staff_id (signed INT).
             $t->integer('staff_id');
+
             $t->integer('admin_id');
 
             $t->date('reservation_date');

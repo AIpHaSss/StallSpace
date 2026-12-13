@@ -9,8 +9,13 @@ return new class extends Migration {
     {
         Schema::create('stall', function (Blueprint $t) {
             $t->integer('stall_id')->autoIncrement();
-            $t->primary('stall_id');
 
+            // Avoid duplicate primary-key declaration on SQLite.
+            if (Schema::getConnection()->getDriverName() !== 'sqlite') {
+                $t->primary('stall_id');
+            }
+
+            // Must match market_staff.staff_id (signed INT).
             $t->integer('staff_id');
 
             $t->string('stall_number', 20)->unique();

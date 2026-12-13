@@ -9,10 +9,17 @@ return new class extends Migration {
     {
         Schema::create('payment', function (Blueprint $t) {
             $t->integer('payment_id')->autoIncrement();
-            $t->primary('payment_id');
+
+            // Avoid duplicate primary-key declaration on SQLite.
+            if (Schema::getConnection()->getDriverName() !== 'sqlite') {
+                $t->primary('payment_id');
+            }
 
             $t->integer('reservation_id');
+
+            // Must match market_staff.staff_id (signed INT).
             $t->integer('staff_id');
+
             $t->integer('admin_id');
 
             $t->string('payment_type', 50)->nullable();

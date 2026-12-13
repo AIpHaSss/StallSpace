@@ -9,7 +9,11 @@ return new class extends Migration {
     {
         Schema::create('vendor', function (Blueprint $t) {
             $t->integer('vendor_id')->autoIncrement();
-            $t->primary('vendor_id');
+
+            // Avoid duplicate primary-key declaration on SQLite.
+            if (Schema::getConnection()->getDriverName() !== 'sqlite') {
+                $t->primary('vendor_id');
+            }
 
             $t->string('first_name', 50);
             $t->string('last_name', 50);

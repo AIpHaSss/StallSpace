@@ -13,7 +13,11 @@ return new class extends Migration
     {
         Schema::create('additional_rental_charges', function (Blueprint $table) {
             $table->integer('additional_charge_id')->autoIncrement();
-            $table->primary('additional_charge_id');
+
+            // Avoid duplicate primary-key declaration on SQLite.
+            if (Schema::getConnection()->getDriverName() !== 'sqlite') {
+                $table->primary('additional_charge_id');
+            }
 
             $table->integer('reservation_id');
             $table->integer('stall_id');

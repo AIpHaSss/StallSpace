@@ -9,7 +9,12 @@ return new class extends Migration {
     {
         Schema::create('administrator', function (Blueprint $t) {
             $t->integer('admin_id')->autoIncrement();
-            $t->primary('admin_id');
+
+            // SQLite already creates a primary key through autoIncrement().
+            // MySQL requires the explicit primary key declaration.
+            if (Schema::getConnection()->getDriverName() !== 'sqlite') {
+                $t->primary('admin_id');
+            }
 
             $t->string('first_name', 50);
             $t->string('last_name', 50);
