@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Reservation;
 use App\Models\ReservationRequest;
 use App\Models\Stall;
 use Illuminate\Database\Eloquent\Collection;
@@ -19,11 +20,33 @@ class ReservationAvailability
             return new Collection;
         }
 
-        return Stall::query()
-            ->whereIn('stall_id', $stallIds)
+        $stalls = new Collection;
+
+        foreach ($stallIds as $stallId) {
+            $stall = Stall::query()
+                ->whereKey($stallId)
+                ->lockForUpdate()
+                ->first();
+
+            if ($stall) {
+                $stalls->push($stall);
+            }
+        }
+
+        return $stalls;
+    }
+
+    public function stallIdsForReservation(int $reservationId): array
+    {
+        return DB::table('reservation_stall')
+            ->where('reservation_id', $reservationId)
             ->orderBy('stall_id')
-            ->lockForUpdate()
-            ->get();
+            ->pluck('stall_id')
+            ->map(fn ($stallId): int => (int) $stallId)
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
     }
 
     public function hasConflicts(
@@ -190,6 +213,76 @@ class ReservationAvailability
                 [$today]
             )
             ->exists();
+    }
+
+    public function hasPendingRequestForStall(int $stallId): bool
+    {
+        return DB::table('reservation_request_stall')
+            ->join(
+                'reservation_requests',
+                'reservation_request_stall.request_id',
+                '=',
+                'reservation_requests.request_id'
+            )
+            ->where('reservation_request_stall.stall_id', $stallId)
+            ->where('reservation_requests.request_status', ReservationRequest::STATUS_PENDING)
+            ->exists();
+    }
+
+    public function hasCurrentOrUpcomingReservation(int $stallId, string $today): bool
+    {
+        $reservations = $this->reservationQueryForStall(
+            $stallId,
+            ['Pending', 'Confirmed']
+        );
+
+        $this->applyDateOverlap(
+            $reservations,
+            $today,
+            null,
+            'reservation_stall.start_date',
+            'reservation_stall.end_date',
+            'reservation.start_date',
+            'reservation.end_date'
+        );
+
+        return $reservations->exists();
+    }
+
+    public function hasOngoingFinalizedContract(int $stallId, string $today): bool
+    {
+        $reservations = $this->reservationQueryForStall(
+            $stallId,
+            ['Confirmed', 'Completed']
+        )->where(
+            'reservation.contract_finalization_status',
+            Reservation::CONTRACT_FINALIZED
+        );
+
+        $this->applyDateOverlap(
+            $reservations,
+            $today,
+            null,
+            'reservation_stall.start_date',
+            'reservation_stall.end_date',
+            'reservation.start_date',
+            'reservation.end_date'
+        );
+
+        return $reservations->exists();
+    }
+
+    private function reservationQueryForStall(int $stallId, array $statuses): Builder
+    {
+        return DB::table('reservation_stall')
+            ->join(
+                'reservation',
+                'reservation_stall.reservation_id',
+                '=',
+                'reservation.reservation_id'
+            )
+            ->where('reservation_stall.stall_id', $stallId)
+            ->whereIn('reservation.reservation_status', $statuses);
     }
 
     private function applyDateOverlap(

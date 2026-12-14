@@ -21,6 +21,8 @@ class AdminPaymentNotificationTest extends TestCase
     {
         parent::setUp();
 
+        config(['mail.from.name' => 'StallSpace System']);
+
         Schema::create('administrator', function (Blueprint $table): void {
             $table->increments('admin_id');
             $table->string('first_name');
@@ -58,6 +60,7 @@ class AdminPaymentNotificationTest extends TestCase
             $table->increments('stall_id');
             $table->string('stall_number');
             $table->string('stall_type');
+            $table->boolean('is_archived')->default(false);
         });
 
         Schema::create('reservation', function (Blueprint $table): void {
@@ -281,6 +284,114 @@ class AdminPaymentNotificationTest extends TestCase
 
         $this->assertSame(0, DB::table('payment')->count());
         $this->assertSame(0, Vendor::query()->findOrFail($vendorId)->notifications()->count());
+    }
+
+    public function test_admin_cannot_record_payment_for_reservation_with_archived_stall(): void
+    {
+        Mail::fake();
+        [, $reservationId] = $this->createReservation('ArchivedStall');
+        $installmentId = $this->createInstallmentForReservation($reservationId);
+        $scheduleId = (int) DB::table('installment_schedule_items')
+            ->where('installment_id', $installmentId)
+            ->value('schedule_id');
+        $stallId = (int) DB::table('reservation_stall')
+            ->where('reservation_id', $reservationId)
+            ->value('stall_id');
+
+        $initialPaymentCount = DB::table('payment')
+            ->where('reservation_id', $reservationId)
+            ->count();
+        $initialReceiptSequenceState = DB::table('payment_receipt_sequence')
+            ->orderBy('section_hash')
+            ->orderBy('receipt_year')
+            ->orderBy('receipt_month')
+            ->get()
+            ->map(fn ($row): array => (array) $row)
+            ->all();
+        $initialSchedules = DB::table('installment_schedule')
+            ->where('reservation_id', $reservationId)
+            ->orderBy('schedule_id')
+            ->get()
+            ->map(fn ($row): array => (array) $row)
+            ->all();
+        $initialScheduleCount = count($initialSchedules);
+        $initialInstallmentItems = DB::table('installment_schedule_items')
+            ->where('schedule_id', $scheduleId)
+            ->orderBy('installment_id')
+            ->get()
+            ->map(fn ($row): array => (array) $row)
+            ->all();
+        $initialAmountPaid = (float) DB::table('installment_schedule_items')
+            ->where('installment_id', $installmentId)
+            ->value('amount_paid');
+        $initialInstallmentStatus = DB::table('installment_schedule_items')
+            ->where('installment_id', $installmentId)
+            ->value('installment_status');
+
+        DB::table('stall')
+            ->where('stall_id', $stallId)
+            ->update(['is_archived' => true]);
+
+        $this->adminSession()
+            ->post(
+                route('admin.reservations.payments.store', $reservationId),
+                $this->paymentData('d22bab7c-8d75-41ef-9186-6931e7a10ca2')
+            )
+            ->assertRedirect()
+            ->assertSessionHasErrors([
+                'payment' => 'Payments cannot be recorded for a reservation with an archived stall.',
+            ]);
+
+        $this->assertSame(
+            $initialPaymentCount,
+            DB::table('payment')->where('reservation_id', $reservationId)->count()
+        );
+        $this->assertSame(
+            $initialReceiptSequenceState,
+            DB::table('payment_receipt_sequence')
+                ->orderBy('section_hash')
+                ->orderBy('receipt_year')
+                ->orderBy('receipt_month')
+                ->get()
+                ->map(fn ($row): array => (array) $row)
+                ->all()
+        );
+        $this->assertSame(
+            $initialScheduleCount,
+            DB::table('installment_schedule')
+                ->where('reservation_id', $reservationId)
+                ->count()
+        );
+        $this->assertSame(
+            $initialSchedules,
+            DB::table('installment_schedule')
+                ->where('reservation_id', $reservationId)
+                ->orderBy('schedule_id')
+                ->get()
+                ->map(fn ($row): array => (array) $row)
+                ->all()
+        );
+        $this->assertSame(
+            $initialInstallmentItems,
+            DB::table('installment_schedule_items')
+                ->where('schedule_id', $scheduleId)
+                ->orderBy('installment_id')
+                ->get()
+                ->map(fn ($row): array => (array) $row)
+                ->all()
+        );
+        $this->assertSame(
+            $initialAmountPaid,
+            (float) DB::table('installment_schedule_items')
+                ->where('installment_id', $installmentId)
+                ->value('amount_paid')
+        );
+        $this->assertSame(
+            $initialInstallmentStatus,
+            DB::table('installment_schedule_items')
+                ->where('installment_id', $installmentId)
+                ->value('installment_status')
+        );
     }
 
     public function test_sub_cent_partial_payments_are_rejected_without_creating_payment_side_effects(): void

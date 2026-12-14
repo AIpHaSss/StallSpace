@@ -19,6 +19,17 @@
     </div>
 @endif
 
+@error('stall')
+    <div class="alert alert-danger" style="margin-bottom: 15px;">
+        {{ $message }}
+    </div>
+@enderror
+
+<div class="actions" style="margin-bottom: 15px;">
+    <a class="btn btn-primary" href="{{ route('admin.stalls.index') }}">Active stalls</a>
+    <a class="btn btn-outline" href="{{ route('admin.stalls.archived') }}">Archived stalls</a>
+</div>
+
 @php
     $pillFor = [
         'Available' => 'pill-green',
@@ -623,7 +634,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 // Apply status color
                 selectedStatus.className = 'pill';
 
-                if (data.stall_status === 'Available') {
+                if (data.is_archived) {
+                    selectedStatus.classList.add('pill-gray');
+                } else if (data.stall_status === 'Available') {
                     selectedStatus.classList.add('pill-green');
                 } else if (data.stall_status === 'Reserved') {
                     selectedStatus.classList.add('pill-yellow');
@@ -631,7 +644,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     selectedStatus.classList.add('pill-gray');
                 }
 
-                message.textContent = 'Stall information loaded successfully.';
+                message.textContent = data.message || 'Stall information loaded successfully.';
 
             } catch (error) {
 

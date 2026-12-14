@@ -7,6 +7,7 @@ use App\Models\RentalContractRequirement;
 use App\Models\Reservation;
 use App\Models\ReservationStall;
 use App\Services\RentalInstallmentScheduleService;
+use App\Services\ReservationAvailability;
 use App\Services\RentalSummaryReviewService;
 use App\Support\AuditLogger;
 use App\Support\PortalNotificationService;
@@ -120,6 +121,7 @@ class ContractFinalizationController extends Controller
     public function finalize(
         Request $request,
         Reservation $reservation,
+        ReservationAvailability $availability,
         PortalNotificationService $notifications,
         RentalInstallmentScheduleService $installmentSchedules,
         RentalSummaryReviewService $rentalSummaryReview
@@ -130,6 +132,7 @@ class ContractFinalizationController extends Controller
             DB::transaction(function () use (
                 $request,
                 $reservation,
+                $availability,
                 $notifications,
                 $installmentSchedules,
                 $rentalSummaryReview,
@@ -137,13 +140,45 @@ class ContractFinalizationController extends Controller
                 $actorId,
                 $actorName
             ): void {
-                $lockedReservation = $this->lockEditableReservation($reservation);
-                $rentalSummaryReview->assertApprovedAndCurrentForFinalization($lockedReservation);
+                $stallIds = $availability->stallIdsForReservation(
+                    (int) $reservation->reservation_id
+                );
+                $lockedStalls = $availability->lockStalls($stallIds);
 
+                if ($lockedStalls->count() !== count($stallIds)) {
+                    throw ValidationException::withMessages([
+                        'contract_finalization' => 'One or more assigned stalls no longer exist. Refresh and retry.',
+                    ]);
+                }
+
+                if ($lockedStalls->contains(fn ($stall): bool => $stall->is_archived)) {
+                    throw ValidationException::withMessages([
+                        'contract_finalization' => 'An assigned stall has been archived and this contract can no longer be finalized.',
+                    ]);
+                }
+
+                $lockedReservation = $this->lockEditableReservation($reservation);
                 $stallVerifications = ReservationStall::query()
                     ->where('reservation_id', $lockedReservation->reservation_id)
+                    ->orderBy('stall_id')
                     ->lockForUpdate()
                     ->get();
+                $currentStallIds = $stallVerifications
+                    ->pluck('stall_id')
+                    ->map(fn ($stallId): int => (int) $stallId)
+                    ->unique()
+                    ->sort()
+                    ->values()
+                    ->all();
+
+                if ($currentStallIds !== $stallIds) {
+                    throw ValidationException::withMessages([
+                        'contract_finalization' => 'The reservation stall assignments changed while finalization was being prepared. Refresh and retry.',
+                    ]);
+                }
+
+                $rentalSummaryReview->assertApprovedAndCurrentForFinalization($lockedReservation);
+
                 $allStallsVerified = $stallVerifications->isNotEmpty()
                     && $stallVerifications->every(
                         fn (ReservationStall $verification): bool => $verification->isVerified()
@@ -208,7 +243,7 @@ class ContractFinalizationController extends Controller
                     destinationRoute: 'vendor.payments.index',
                     displayReference: $lockedReservation->code,
                 );
-            });
+            }, 3);
         } catch (\InvalidArgumentException $exception) {
             return back()->withErrors([
                 'contract_finalization' => $exception->getMessage(),

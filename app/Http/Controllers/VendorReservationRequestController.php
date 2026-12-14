@@ -90,7 +90,9 @@ class VendorReservationRequestController extends Controller
                     'stall_number' => $stall->stall_number,
                     'stall_type' => $stall->stall_type,
                     'stall_location' => $stall->stall_location,
-                    'stall_status' => $stall->stall_status,
+                    'stall_status' => $stall->is_archived
+                        ? 'Archived'
+                        : $stall->stall_status,
                     'rental_price' => $stall->rental_price === null
                         ? null
                         : (float) $stall->rental_price,

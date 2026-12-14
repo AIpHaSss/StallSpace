@@ -9,9 +9,11 @@ use App\Models\ReservationRequest;
 use App\Models\Vendor;
 use App\Services\RentalContractRequirementService;
 use App\Services\RentalInstallmentScheduleService;
+use App\Services\ReservationAvailability;
 use App\Services\RentalSummaryReviewService;
 use App\Support\PortalNotificationService;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -3710,9 +3712,54 @@ class AdminReservationRequestReviewTest extends TestCase
         $this->setStallVerification($reservationId, $stallB, $staffB, 'Verified', 'Correction inspected.');
         $this->endorseAndApproveCurrentRentalSummary($reservationId);
 
+        $transactionQueries = [];
+        DB::listen(function (QueryExecuted $query) use (&$transactionQueries): void {
+            if ($query->connection->transactionLevel() > 0) {
+                $transactionQueries[] = [
+                    'sql' => strtolower($query->sql),
+                    'bindings' => $query->bindings,
+                ];
+            }
+        });
+
         $this->asAdmin()
             ->post(route('admin.reservations.contract-finalize', $reservationId))
             ->assertSessionHas('success');
+
+        $lockedStallIds = [];
+        $lastStallLockIndex = null;
+        $reservationLockIndex = null;
+
+        foreach ($transactionQueries as $index => $query) {
+            $sql = $query['sql'];
+
+            if (
+                str_contains($sql, 'from "stall"')
+                && str_contains($sql, 'stall_id')
+                && str_contains($sql, '= ?')
+                && str_contains($sql, 'limit 1')
+                && isset($query['bindings'][0])
+            ) {
+                $lockedStallIds[] = (int) $query['bindings'][0];
+                $lastStallLockIndex = $index;
+            }
+
+            if (
+                $reservationLockIndex === null
+                && str_contains($sql, 'from "reservation"')
+                && str_contains($sql, 'reservation_id')
+                && str_contains($sql, '= ?')
+            ) {
+                $reservationLockIndex = $index;
+            }
+        }
+
+        $expectedStallIds = [$stallA, $stallB];
+        sort($expectedStallIds, SORT_NUMERIC);
+        $this->assertSame($expectedStallIds, $lockedStallIds);
+        $this->assertNotNull($lastStallLockIndex);
+        $this->assertNotNull($reservationLockIndex);
+        $this->assertGreaterThan($lastStallLockIndex, $reservationLockIndex);
 
         $this->assertSame(1, DB::table('reservation')->count());
         $this->assertSame(2, DB::table('reservation_stall')
@@ -3723,6 +3770,58 @@ class AdminReservationRequestReviewTest extends TestCase
             ->count());
         $this->assertSame(12, DB::table('installment_schedule_items')->count());
         $this->assertSame(0, DB::table('payment')->count());
+    }
+
+    public function test_finalization_rejects_a_reservation_with_an_archived_stall(): void
+    {
+        [$reservationId, , , $stallA] = $this->createCrossStaffReservation();
+        DB::table('stall')
+            ->where('stall_id', $stallA)
+            ->update(['is_archived' => true]);
+
+        $this->asAdmin()
+            ->post(route('admin.reservations.contract-finalize', $reservationId))
+            ->assertSessionHasErrors('contract_finalization');
+
+        $this->assertSame(
+            0,
+            DB::table('installment_schedule')
+                ->where('reservation_id', $reservationId)
+                ->count()
+        );
+        $this->assertDatabaseMissing('reservation', [
+            'reservation_id' => $reservationId,
+            'contract_finalization_status' => Reservation::CONTRACT_FINALIZED,
+        ]);
+    }
+
+    public function test_multi_stall_locks_are_acquired_in_ascending_primary_key_order(): void
+    {
+        [, , , $stallA, $stallB] = $this->createCrossStaffReservation();
+        $lockedIds = [];
+
+        DB::listen(function (QueryExecuted $query) use (&$lockedIds): void {
+            $sql = strtolower($query->sql);
+
+            if (
+                $query->connection->transactionLevel() > 0
+                && str_contains($sql, 'from "stall"')
+                && str_contains($sql, 'stall_id')
+                && str_contains($sql, '= ?')
+                && str_contains($sql, 'limit 1')
+                && isset($query->bindings[0])
+            ) {
+                $lockedIds[] = (int) $query->bindings[0];
+            }
+        });
+
+        DB::transaction(function () use ($stallA, $stallB): void {
+            app(ReservationAvailability::class)->lockStalls([$stallB, $stallA]);
+        });
+
+        $expectedIds = [$stallA, $stallB];
+        sort($expectedIds, SORT_NUMERIC);
+        $this->assertSame($expectedIds, $lockedIds);
     }
 
     public function test_contract_finalization_requires_all_staff_endorsements_and_approved_summary(): void

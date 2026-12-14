@@ -5,13 +5,15 @@ namespace App\Services;
 use App\Models\MarketStaff;
 use App\Models\Payment;
 use App\Models\Reservation;
+use App\Models\ReservationStall;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 
 class RentalPaymentRecordingService
 {
     public function __construct(
-        private readonly RentalPaymentOutboxWriter $outboxWriter
+        private readonly RentalPaymentOutboxWriter $outboxWriter,
+        private readonly ReservationAvailability $reservationAvailability
     ) {}
 
     public function record(
@@ -49,16 +51,53 @@ class RentalPaymentRecordingService
                 }
             }
 
+            $stallIds = $this->reservationAvailability->stallIdsForReservation(
+                (int) $reservation->reservation_id
+            );
+            $lockedStalls = $this->reservationAvailability->lockStalls($stallIds);
+
+            if ($lockedStalls->count() !== count($stallIds)) {
+                throw new \Exception(
+                    'One or more assigned stalls no longer exist. Refresh and retry.'
+                );
+            }
+
             $lockedReservation = Reservation::query()
                 ->where('reservation_id', $reservation->reservation_id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            $stallResponsibilities = ReservationStall::query()
+                ->where('reservation_id', $lockedReservation->reservation_id)
+                ->orderBy('stall_id')
+                ->lockForUpdate()
+                ->get();
+            $currentStallIds = $stallResponsibilities
+                ->pluck('stall_id')
+                ->map(fn ($stallId): int => (int) $stallId)
+                ->unique()
+                ->sort()
+                ->values()
+                ->all();
+
+            if ($currentStallIds !== $stallIds) {
+                throw new \Exception(
+                    'The reservation stall assignments changed during the payment operation. Refresh and retry.'
+                );
+            }
+
+            if ($lockedStalls->contains(fn ($stall): bool => (bool) $stall->is_archived)) {
+                throw new \Exception(
+                    'Payments cannot be recorded for a reservation with an archived stall.'
+                );
+            }
+
             if (
                 $processedByStaffId !== null
-                && ! $lockedReservation->stallResponsibilities()
-                    ->where('responsible_staff_id', $processedByStaffId)
-                    ->exists()
+                && ! $stallResponsibilities->contains(
+                    fn (ReservationStall $responsibility): bool => (int) $responsibility->responsible_staff_id
+                        === $processedByStaffId
+                )
             ) {
                 throw new AuthorizationException;
             }
@@ -89,9 +128,9 @@ class RentalPaymentRecordingService
                 );
             }
 
-            if (! $lockedReservation->stallResponsibilities()
-                ->whereNotNull('responsible_staff_id')
-                ->exists()) {
+            if (! $stallResponsibilities->contains(
+                fn (ReservationStall $responsibility): bool => $responsibility->responsible_staff_id !== null
+            )) {
                 throw new \Exception(
                     'This reservation has no current per-stall responsible Market Staff assignment.'
                 );
@@ -259,6 +298,6 @@ class RentalPaymentRecordingService
                 'duplicate' => false,
                 'allocations' => $allocations,
             ];
-        });
+        }, 3);
     }
 }

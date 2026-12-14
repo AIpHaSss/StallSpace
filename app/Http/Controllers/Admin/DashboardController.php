@@ -80,7 +80,9 @@ class DashboardController extends Controller
                     '=',
                     'reservation.reservation_id'
                 )
+                ->join('stall', 'reservation_stall.stall_id', '=', 'stall.stall_id')
                 ->where('reservation.reservation_status', 'Confirmed')
+                ->where('stall.is_archived', false)
                 ->distinct()
                 ->count('reservation_stall.stall_id'),
 

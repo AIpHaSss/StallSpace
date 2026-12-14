@@ -565,6 +565,13 @@ Route::prefix('admin')->name('admin.')->group(function () {
 
         /* ---------- Stall Management ---------- */
 
+        Route::get('stalls/archived', [Admin\StallController::class, 'archived'])
+            ->name('stalls.archived');
+        Route::get('stalls/{stall}/archived', [Admin\StallController::class, 'showArchived'])
+            ->name('stalls.archived.show');
+        Route::patch('stalls/{stall}/restore', [Admin\StallController::class, 'restore'])
+            ->name('stalls.restore');
+
         Route::get('stalls/map/{mapId}', [Admin\StallController::class, 'mapDetails'])
             ->name('stalls.map-details');
 

@@ -3,14 +3,18 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
 use App\Models\MarketStaff;
 use App\Models\Reservation;
 use App\Models\ReservationRequest;
 use App\Models\Stall;
 use App\Notifications\MarketStaffNotification;
+use App\Services\ReservationAvailability;
 use App\Support\AuditLogger;
 use App\Support\MarketStaffAssignmentNotifier;
 use Illuminate\Http\Request;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
@@ -100,6 +104,118 @@ class StallController extends Controller
                     ->find($request->input('edit'))
                 : null,
         ]);
+    }
+
+    public function archived(Request $request)
+    {
+        $query = Stall::query()
+            ->where('is_archived', true)
+            ->with('staff');
+
+        if ($search = trim((string) $request->input('q'))) {
+            $query->where(function ($builder) use ($search): void {
+                $builder->where('stall_number', 'like', "%{$search}%")
+                    ->orWhere('stall_type', 'like', "%{$search}%")
+                    ->orWhere('stall_location', 'like', "%{$search}%")
+                    ->orWhere('map_id', 'like', "%{$search}%");
+            });
+        }
+
+        if ($section = $request->input('stall_type')) {
+            $query->where('stall_type', $section);
+        }
+
+        $stalls = $query->orderBy('stall_number')
+            ->paginate(10)
+            ->withQueryString();
+
+        $archiveEvents = $this->archiveEventsFor(
+            $stalls->getCollection()->pluck('stall_id')->all()
+        );
+
+        $stalls->getCollection()->transform(function (Stall $stall) use ($archiveEvents): Stall {
+            $event = $archiveEvents->get((string) $stall->stall_id);
+            $stall->setAttribute('archived_at', $event?->created_at);
+            $stall->setAttribute('archived_by', $event?->actor_name);
+
+            return $stall;
+        });
+
+        return view('admin.stalls.archived', [
+            'stalls' => $stalls,
+            'sections' => array_keys(self::CATEGORY_PRICES),
+        ]);
+    }
+
+    public function showArchived(Stall $stall)
+    {
+        abort_unless($stall->is_archived, 404);
+
+        $stall->load('staff');
+        $archiveEvent = $this->archiveEventsFor([(int) $stall->stall_id])
+            ->get((string) $stall->stall_id);
+
+        return view('admin.stalls.archived-show', [
+            'stall' => $stall,
+            'archiveEvent' => $archiveEvent,
+        ]);
+    }
+
+    public function restore(Request $request, Stall $stall)
+    {
+        DB::transaction(function () use ($stall): void {
+            $lockedStall = Stall::query()
+                ->whereKey($stall->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (! $lockedStall->is_archived) {
+                throw ValidationException::withMessages([
+                    'stall' => "Stall {$lockedStall->stall_number} is not archived.",
+                ]);
+            }
+
+            $blockNumber = $this->blockNumberFromMapId(
+                (string) $lockedStall->map_id,
+                'stall'
+            );
+            $assignment = DB::table('market_staff_blocks')
+                ->where('block_number', $blockNumber)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $assignment || (int) $assignment->staff_id !== (int) $lockedStall->staff_id) {
+                throw ValidationException::withMessages([
+                    'stall' => "Stall {$lockedStall->stall_number} cannot be restored because its block assignment no longer matches its assigned Market Staff member.",
+                ]);
+            }
+
+            $staff = MarketStaff::query()
+                ->eligibleForResponsibilities()
+                ->whereKey((int) $lockedStall->staff_id)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $staff) {
+                throw ValidationException::withMessages([
+                    'stall' => "Stall {$lockedStall->stall_number} cannot be restored because its assigned Market Staff member is inactive or has not completed activation.",
+                ]);
+            }
+
+            $lockedStall->is_archived = false;
+            $lockedStall->saveQuietly();
+        }, 3);
+
+        AuditLogger::record(
+            $request,
+            'restored',
+            'Stalls',
+            'Restored an archived stall.',
+            $stall->stall_id
+        );
+
+        return redirect()->route('admin.stalls.archived')
+            ->with('success', "Stall {$stall->stall_number} restored successfully.");
     }
 
     // ADD STALL
@@ -575,66 +691,106 @@ class StallController extends Controller
             ->with('success', 'Selected stalls have been reactivated and their statuses recalculated.');
     }
 
-    // DELETE STALL
-    public function destroy(Request $request, Stall $stall)
-    {
+    public function destroy(
+        Request $request,
+        Stall $stall,
+        ReservationAvailability $availability
+    ): RedirectResponse {
         $today = now()->toDateString();
-
-        // Check for active or upcoming reservations using the pivot table.
-        $hasActiveOrUpcomingReservations = DB::table('reservation_stall')
-            ->join(
-                'reservation',
-                'reservation_stall.reservation_id',
-                '=',
-                'reservation.reservation_id'
-            )
-            ->where('reservation_stall.stall_id', $stall->stall_id)
-            ->whereIn('reservation.reservation_status', ['Pending', 'Confirmed'])
-            ->where(function ($query) use ($today) {
-                $query->whereNull('reservation.end_date')
-                    ->orWhereDate('reservation.end_date', '>=', $today);
-            })
-            ->exists();
-
-        // Check the legacy single-stall relationship if its column exists.
-        if (Schema::hasColumn('reservation', 'stall_id')) {
-            $hasLegacyReservations = DB::table('reservation')
-                ->where('stall_id', $stall->stall_id)
-                ->whereIn('reservation_status', ['Pending', 'Confirmed'])
-                ->where(function ($query) use ($today) {
-                    $query->whereNull('end_date')
-                        ->orWhereDate('end_date', '>=', $today);
-                })
-                ->exists();
-
-            $hasActiveOrUpcomingReservations =
-                $hasActiveOrUpcomingReservations || $hasLegacyReservations;
-        }
-
-        // Prevent archiving stalls with active or upcoming reservations.
-        if ($hasActiveOrUpcomingReservations) {
-            return redirect()->route('admin.stalls.index')
-                ->with(
-                    'error',
-                    "Cannot archive {$stall->stall_number}. It has an active or upcoming reservation."
-                );
-        }
-
-        // Prevent archiving an already archived stall.
-        if ($stall->is_archived) {
-            return redirect()->route('admin.stalls.index')
-                ->with(
-                    'error',
-                    "Stall {$stall->stall_number} is already archived."
-                );
-        }
-
         $stallNumber = $stall->stall_number;
 
-        // Archive instead of permanently deleting the record.
-        $stall->update([
-            'is_archived' => true,
-        ]);
+        DB::transaction(function () use ($stall, $stallNumber, $today, $availability): void {
+            $lockedStall = $availability
+                ->lockStalls([(int) $stall->getKey()])
+                ->first();
+
+            if (! $lockedStall) {
+                abort(404);
+            }
+
+            if ($lockedStall->is_archived) {
+                throw ValidationException::withMessages([
+                    'stall' => "Stall {$stallNumber} is already archived.",
+                ]);
+            }
+
+            if ($availability->hasPendingRequestForStall((int) $lockedStall->stall_id)) {
+                throw ValidationException::withMessages([
+                    'stall' => "Cannot archive {$stallNumber}. It has a pending reservation request that must be resolved first.",
+                ]);
+            }
+
+            if ($availability->hasOngoingFinalizedContract((int) $lockedStall->stall_id, $today)) {
+                throw ValidationException::withMessages([
+                    'stall' => "Cannot archive {$stallNumber}. It is linked to an ongoing finalized rental contract.",
+                ]);
+            }
+
+            $hasActiveOrUpcomingReservations = $availability->hasCurrentOrUpcomingReservation(
+                (int) $lockedStall->stall_id,
+                $today
+            );
+
+            if (
+                Schema::hasColumn('reservation', 'stall_id')
+                && DB::table('reservation')
+                    ->where('stall_id', $lockedStall->stall_id)
+                    ->whereIn('reservation_status', ['Pending', 'Confirmed'])
+                    ->where(function ($query) use ($today): void {
+                        $query->whereNull('end_date')
+                            ->orWhereDate('end_date', '>=', $today);
+                    })
+                    ->exists()
+            ) {
+                $hasActiveOrUpcomingReservations = true;
+            }
+
+            if (
+                Schema::hasColumn('reservation', 'stall_id')
+                && DB::table('reservation')
+                    ->where('stall_id', $lockedStall->stall_id)
+                    ->where('contract_finalization_status', Reservation::CONTRACT_FINALIZED)
+                    ->whereIn('reservation_status', ['Confirmed', 'Completed'])
+                    ->where(function ($query) use ($today): void {
+                        $query->whereNull('end_date')
+                            ->orWhereDate('end_date', '>=', $today);
+                    })
+                    ->exists()
+            ) {
+                throw ValidationException::withMessages([
+                    'stall' => "Cannot archive {$stallNumber}. It is linked to an ongoing finalized rental contract.",
+                ]);
+            }
+
+            if ($hasActiveOrUpcomingReservations) {
+                throw ValidationException::withMessages([
+                    'stall' => "Cannot archive {$stallNumber}. It has an active or upcoming reservation.",
+                ]);
+            }
+
+            $reservationIds = $this->reservationIdsForStall((int) $lockedStall->stall_id);
+
+            if ($this->hasOutstandingInstallmentBalance($reservationIds)) {
+                throw ValidationException::withMessages([
+                    'stall' => "Cannot archive {$stallNumber}. It has outstanding installment balances.",
+                ]);
+            }
+
+            if ($this->hasUnresolvedDelinquencyCase($reservationIds)) {
+                throw ValidationException::withMessages([
+                    'stall' => "Cannot archive {$stallNumber}. It has an unresolved delinquency case with an outstanding balance.",
+                ]);
+            }
+
+            if ($this->hasOutstandingReservationBalance($reservationIds)) {
+                throw ValidationException::withMessages([
+                    'stall' => "Cannot archive {$stallNumber}. It has an outstanding rental balance.",
+                ]);
+            }
+
+            $lockedStall->is_archived = true;
+            $lockedStall->saveQuietly();
+        }, 3);
 
         AuditLogger::record(
             $request,
@@ -651,30 +807,114 @@ class StallController extends Controller
             );
     }
 
+    private function reservationIdsForStall(int $stallId): Collection
+    {
+        $reservationIds = DB::table('reservation_stall')
+            ->where('stall_id', $stallId)
+            ->pluck('reservation_id');
+
+        if (Schema::hasColumn('reservation', 'stall_id')) {
+            $reservationIds = $reservationIds->merge(
+                DB::table('reservation')
+                    ->where('stall_id', $stallId)
+                    ->pluck('reservation_id')
+            );
+        }
+
+        return $reservationIds->unique()->values();
+    }
+
+    private function hasOutstandingReservationBalance(Collection $reservationIds): bool
+    {
+        if ($reservationIds->isEmpty()) {
+            return false;
+        }
+
+        return Reservation::query()
+            ->whereIn('reservation_id', $reservationIds)
+            ->orderBy('reservation_id')
+            ->lockForUpdate()
+            ->get()
+            ->contains(fn (Reservation $reservation): bool => $reservation->balance > 0);
+    }
+
+    private function hasOutstandingInstallmentBalance(Collection $reservationIds): bool
+    {
+        if ($reservationIds->isEmpty()) {
+            return false;
+        }
+
+        return DB::table('installment_schedule')
+            ->join(
+                'installment_schedule_items',
+                'installment_schedule.schedule_id',
+                '=',
+                'installment_schedule_items.schedule_id'
+            )
+            ->whereIn('installment_schedule.reservation_id', $reservationIds)
+            ->whereColumn(
+                'installment_schedule_items.amount_paid',
+                '<',
+                'installment_schedule_items.amount_due'
+            )
+            ->exists();
+    }
+
+    private function hasUnresolvedDelinquencyCase(Collection $reservationIds): bool
+    {
+        if ($reservationIds->isEmpty()) {
+            return false;
+        }
+
+        return DB::table('delinquency_cases')
+            ->whereIn('reservation_id', $reservationIds)
+            ->where('current_outstanding_balance', '>', 0)
+            ->exists();
+    }
+
+    private function archiveEventsFor(array $stallIds): Collection
+    {
+        if ($stallIds === []) {
+            return collect();
+        }
+
+        return AuditLog::query()
+            ->where('module', 'Stalls')
+            ->where('action', 'archived')
+            ->whereIn('affected_record_id', array_map('strval', $stallIds))
+            ->orderByDesc('created_at')
+            ->get(['affected_record_id', 'actor_name', 'created_at'])
+            ->groupBy('affected_record_id')
+            ->map(fn ($events) => $events->first());
+    }
+
     // GET STALL DETAILS USING ITS MAP ID
     public function mapDetails($mapId)
     {
-        // Check whether this map position is already registered and not archived.
-        $stall = Stall::where('is_archived', false)
-            ->with('staff')
+        // Archived stalls retain their unique map position until restored.
+        $stall = Stall::with('staff')
             ->where('map_id', $mapId)
             ->first();
 
-        // If registered, return its actual database information.
         if ($stall) {
+            $isArchived = (bool) $stall->is_archived;
+
             return response()->json([
                 'registered' => true,
+                'is_archived' => $isArchived,
                 'stall_id' => $stall->stall_id,
                 'stall_number' => $stall->stall_number,
                 'map_id' => $stall->map_id,
                 'stall_type' => $stall->stall_type,
                 'stall_location' => $stall->stall_location,
-                'stall_status' => $stall->stall_status,
+                'stall_status' => $isArchived ? 'Archived' : $stall->stall_status,
                 'rental_price' => $stall->rental_price,
                 'staff_name' => $stall->staff
                     ? $stall->staff->first_name.' '.$stall->staff->last_name
                     : 'Not assigned',
-                'message' => 'Stall information loaded successfully.',
+                'message' => $isArchived
+                    ? 'This map position belongs to an archived stall. Restore the existing stall before using this position.'
+                    : 'Stall information loaded successfully.',
             ]);
         }
 
@@ -708,15 +948,19 @@ class StallController extends Controller
                 'staff_name' => 'Not assigned',
             ]);
         }
+
     }
 
     // AUTOMATICALLY IDENTIFY THE MARKET STAFF ASSIGNED TO A MAP BLOCK
 
-    private function blockNumberFromMapId(string $mapId): int
+    private function blockNumberFromMapId(
+        string $mapId,
+        string $errorKey = 'map_id'
+    ): int
     {
         if (! preg_match('/^GF-BLOCK-(\d+)-STALL-\d+$/', $mapId, $matches)) {
             throw ValidationException::withMessages([
-                'map_id' => 'Please select a valid stall from the Ground Floor Market Map.',
+                $errorKey => 'Please select a valid stall from the Ground Floor Market Map.',
             ]);
         }
 

@@ -4,8 +4,10 @@ namespace Tests\Feature;
 
 use App\Services\DelinquencyCaseService;
 use App\Services\RentalPaymentNotificationService;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -64,6 +66,7 @@ class MarketStaffPaymentsTest extends TestCase
             $table->string('stall_type', 50)->nullable();
             $table->string('stall_location', 100)->nullable();
             $table->string('map_id', 100)->nullable();
+            $table->boolean('is_archived')->default(false);
         });
 
         Schema::create('reservation', function (Blueprint $table): void {
@@ -646,6 +649,212 @@ class MarketStaffPaymentsTest extends TestCase
             ->assertOk()
             ->assertSeeText('This reservation is fully paid')
             ->assertViewHas('balance', 0.0);
+    }
+
+    public function test_authorized_staff_cannot_record_payment_for_reservation_with_archived_stall(): void
+    {
+        Mail::fake();
+        $staffId = $this->createStaff('Morgan', 'Archived');
+        $vendorId = $this->createVendor($staffId, 'ArchivedPay');
+        $stallId = $this->createStall($staffId, 'AR-01');
+        $reservationId = $this->createReservation($vendorId, $staffId, 1000);
+        $this->attachStall($reservationId, $stallId);
+
+        $scheduleId = (int) DB::table('installment_schedule')->insertGetId([
+            'reservation_id' => $reservationId,
+            'total_amount' => 1000,
+            'number_of_months' => 2,
+            'monthly_amount' => 500,
+            'first_due_date' => '2027-01-01',
+            'schedule_status' => 'Active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $installmentId = (int) DB::table('installment_schedule_items')->insertGetId([
+            'schedule_id' => $scheduleId,
+            'installment_number' => 1,
+            'due_date' => '2027-02-01',
+            'amount_due' => 500,
+            'amount_paid' => 0,
+            'installment_status' => 'Upcoming',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $initialPaymentCount = DB::table('payment')
+            ->where('reservation_id', $reservationId)
+            ->count();
+        $initialReceiptSequenceState = DB::table('payment_receipt_sequence')
+            ->orderBy('section_hash')
+            ->orderBy('receipt_year')
+            ->orderBy('receipt_month')
+            ->get()
+            ->map(fn ($row): array => (array) $row)
+            ->all();
+        $initialSchedules = DB::table('installment_schedule')
+            ->where('reservation_id', $reservationId)
+            ->orderBy('schedule_id')
+            ->get()
+            ->map(fn ($row): array => (array) $row)
+            ->all();
+        $initialScheduleCount = count($initialSchedules);
+        $initialInstallmentItems = DB::table('installment_schedule_items')
+            ->where('schedule_id', $scheduleId)
+            ->orderBy('installment_id')
+            ->get()
+            ->map(fn ($row): array => (array) $row)
+            ->all();
+        $initialAmountPaid = (float) DB::table('installment_schedule_items')
+            ->where('installment_id', $installmentId)
+            ->value('amount_paid');
+        $initialInstallmentStatus = DB::table('installment_schedule_items')
+            ->where('installment_id', $installmentId)
+            ->value('installment_status');
+
+        DB::table('stall')
+            ->where('stall_id', $stallId)
+            ->update(['is_archived' => true]);
+
+        $this->withSession(['market_staff_id' => $staffId])
+            ->post(route('market-staff.payments.store', $reservationId), [
+                'payment_type' => 'Installment Payment',
+                'payment_date' => '2026-12-12',
+                'submission_token' => 'c82f7c36-5c0c-4c65-9e83-a872d018c395',
+            ])
+            ->assertRedirect()
+            ->assertSessionHasErrors([
+                'payment' => 'Payments cannot be recorded for a reservation with an archived stall.',
+            ]);
+
+        $this->assertSame(
+            $initialPaymentCount,
+            DB::table('payment')->where('reservation_id', $reservationId)->count()
+        );
+        $this->assertSame(
+            $initialReceiptSequenceState,
+            DB::table('payment_receipt_sequence')
+                ->orderBy('section_hash')
+                ->orderBy('receipt_year')
+                ->orderBy('receipt_month')
+                ->get()
+                ->map(fn ($row): array => (array) $row)
+                ->all()
+        );
+        $this->assertSame(
+            $initialScheduleCount,
+            DB::table('installment_schedule')
+                ->where('reservation_id', $reservationId)
+                ->count()
+        );
+        $this->assertSame(
+            $initialSchedules,
+            DB::table('installment_schedule')
+                ->where('reservation_id', $reservationId)
+                ->orderBy('schedule_id')
+                ->get()
+                ->map(fn ($row): array => (array) $row)
+                ->all()
+        );
+        $this->assertSame(
+            $initialInstallmentItems,
+            DB::table('installment_schedule_items')
+                ->where('schedule_id', $scheduleId)
+                ->orderBy('installment_id')
+                ->get()
+                ->map(fn ($row): array => (array) $row)
+                ->all()
+        );
+        $this->assertSame(
+            $initialAmountPaid,
+            (float) DB::table('installment_schedule_items')
+                ->where('installment_id', $installmentId)
+                ->value('amount_paid')
+        );
+        $this->assertSame(
+            $initialInstallmentStatus,
+            DB::table('installment_schedule_items')
+                ->where('installment_id', $installmentId)
+                ->value('installment_status')
+        );
+    }
+
+    public function test_installment_payment_creates_one_schedule_after_locking_the_stall(): void
+    {
+        $processorStaffId = $this->createStaff('Alex', 'Processor');
+        $reservationStaffId = $this->createStaff('Riley', 'Assigned');
+        $vendorId = $this->createVendor($processorStaffId, 'Schedule');
+        $stallId = $this->createStall($processorStaffId, 'S-01');
+        $reservationId = $this->createReservation($vendorId, $reservationStaffId, 12000);
+        $this->attachStall($reservationId, $stallId);
+        DB::table('reservation')
+            ->where('reservation_id', $reservationId)
+            ->update([
+                'start_date' => '2027-01-01',
+                'end_date' => '2028-01-01',
+                'total_amount' => 12000,
+            ]);
+        DB::table('reservation_stall')
+            ->where('reservation_id', $reservationId)
+            ->where('stall_id', $stallId)
+            ->update([
+                'rental_months' => 12,
+                'monthly_rental_rate' => 1000,
+                'rental_amount' => 12000,
+            ]);
+        $this->mockPaymentSideEffects();
+        $transactionQueries = [];
+
+        DB::listen(function (QueryExecuted $query) use (&$transactionQueries): void {
+            if ($query->connection->transactionLevel() > 0) {
+                $transactionQueries[] = strtolower($query->sql);
+            }
+        });
+
+        $this->withSession(['market_staff_id' => $processorStaffId])
+            ->post(route('market-staff.payments.store', $reservationId), [
+                'payment_type' => 'Installment Payment',
+                'payment_date' => '2026-12-12',
+                'submission_token' => 'd251936d-55f5-4b1f-befa-b62859dfe871',
+            ])
+            ->assertRedirect(route('market-staff.payments.reservation', $reservationId))
+            ->assertSessionHas('success');
+
+        $stallLockIndex = null;
+        $reservationLockIndex = null;
+
+        foreach ($transactionQueries as $index => $sql) {
+            if (
+                $stallLockIndex === null
+                && str_contains($sql, 'from "stall"')
+                && str_contains($sql, 'stall_id')
+                && str_contains($sql, '= ?')
+                && str_contains($sql, 'limit 1')
+            ) {
+                $stallLockIndex = $index;
+            }
+
+            if (
+                $reservationLockIndex === null
+                && str_contains($sql, 'from "reservation"')
+                && str_contains($sql, 'reservation_id')
+                && str_contains($sql, '= ?')
+            ) {
+                $reservationLockIndex = $index;
+            }
+        }
+
+        $this->assertNotNull($stallLockIndex);
+        $this->assertNotNull($reservationLockIndex);
+        $this->assertLessThan($reservationLockIndex, $stallLockIndex);
+        $this->assertSame(1, DB::table('installment_schedule')
+            ->where('reservation_id', $reservationId)
+            ->count());
+        $this->assertSame(12, DB::table('installment_schedule_items')->count());
+        $this->assertDatabaseHas('payment', [
+            'reservation_id' => $reservationId,
+            'payment_type' => 'Installment Payment',
+            'amount' => 1000,
+        ]);
     }
 
     public function test_authorized_staff_can_record_partial_payment_for_shared_multi_staff_reservation(): void
