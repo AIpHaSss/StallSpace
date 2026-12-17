@@ -32,6 +32,7 @@ class VendorSelfRegistrationTest extends TestCase
         parent::setUp();
 
         config(['vendor_documents.required' => ['Business Permit']]);
+        config(['mail.from.name' => 'StallSpace System']);
         config([
             'mail.default' => 'smtp',
             'mail.mailers.smtp.transport' => 'smtp',

@@ -52,6 +52,11 @@ class DelinquencyCase extends Model
         return $this->belongsTo(Administrator::class, 'assigned_admin_id', 'admin_id');
     }
 
+    public function operationalStaff()
+    {
+        return $this->belongsTo(MarketStaff::class, 'operational_staff_id', 'staff_id');
+    }
+
     public function getCodeAttribute(): string
     {
         return 'DLQ-'.str_pad((string) $this->case_id, 6, '0', STR_PAD_LEFT);

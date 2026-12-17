@@ -280,6 +280,21 @@ class AdminReservationRequestReviewTest extends TestCase
         );
         $rentalSummaryReviewMigration->up();
 
+        $delinquencyMigration = require database_path(
+            'migrations/2026_12_11_110000_create_delinquency_cases_table.php'
+        );
+        $delinquencyMigration->up();
+
+        $operationalStaffMigration = require database_path(
+            'migrations/2026_12_16_000001_add_operational_staff_to_delinquency_cases.php'
+        );
+        $operationalStaffMigration->up();
+
+        $vendorApprovalMigration = require database_path(
+            'migrations/2026_12_08_142000_create_vendor_approval_requests_table.php'
+        );
+        $vendorApprovalMigration->up();
+
         DB::table('administrator')->insert([
             'admin_id' => 1,
             'first_name' => 'Admin',
@@ -293,6 +308,8 @@ class AdminReservationRequestReviewTest extends TestCase
     protected function tearDown(): void
     {
         foreach ([
+            'delinquency_cases',
+            'vendor_approval_requests',
             'notifications',
             'rental_summary_endorsement_stalls',
             'rental_summary_staff_endorsements',

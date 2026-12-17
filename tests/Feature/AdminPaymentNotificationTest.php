@@ -163,6 +163,11 @@ class AdminPaymentNotificationTest extends TestCase
         );
         $delinquencyMigration->up();
 
+        $operationalStaffMigration = require base_path(
+            'database/migrations/2026_12_16_000001_add_operational_staff_to_delinquency_cases.php'
+        );
+        $operationalStaffMigration->up();
+
         DB::table('administrator')->insert([
             'admin_id' => 1,
             'first_name' => 'Payment',

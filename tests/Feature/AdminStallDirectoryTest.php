@@ -76,6 +76,9 @@ class AdminStallDirectoryTest extends TestCase
             $table->unsignedInteger('stall_id');
             $table->date('start_date')->nullable();
             $table->date('end_date')->nullable();
+            $table->unsignedInteger('rental_months')->nullable();
+            $table->decimal('monthly_rental_rate', 12, 2)->nullable();
+            $table->decimal('rental_amount', 12, 2)->nullable();
         });
 
         Schema::create('reservation_requests', function (Blueprint $table): void {
@@ -134,6 +137,9 @@ class AdminStallDirectoryTest extends TestCase
 
         Schema::create('vendor', function (Blueprint $table): void {
             $table->increments('vendor_id');
+            $table->string('first_name')->default('Test');
+            $table->string('last_name')->default('Vendor');
+            $table->string('business_name')->nullable();
             $table->string('status')->default('Active');
         });
 
@@ -141,6 +147,7 @@ class AdminStallDirectoryTest extends TestCase
             $table->increments('payment_id');
             $table->unsignedInteger('reservation_id')->nullable();
             $table->string('payment_status')->default('Paid');
+            $table->string('payment_type')->nullable();
             $table->date('payment_date')->nullable();
             $table->decimal('amount', 12, 2)->default(0);
             $table->string('official_receipt_no')->nullable();

@@ -270,8 +270,16 @@ class DelinquencyCaseController extends Controller
     private function assignedCases(MarketStaff $staff): Builder
     {
         return DelinquencyCase::query()
-            ->whereHas('reservation.stallResponsibilities', function (Builder $query) use ($staff): void {
-                $query->where('responsible_staff_id', $staff->staff_id);
+            ->where(function (Builder $query) use ($staff): void {
+                $query->where('operational_staff_id', $staff->staff_id)
+                    ->orWhere(function (Builder $legacyQuery) use ($staff): void {
+                        $legacyQuery->whereNull('operational_staff_id')
+                            ->whereHas(
+                                'reservation.stallResponsibilities',
+                                fn (Builder $responsibilities): Builder => $responsibilities
+                                    ->where('responsible_staff_id', $staff->staff_id)
+                            );
+                    });
             });
     }
 

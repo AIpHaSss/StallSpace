@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Administrator;
 use App\Models\AuditLog;
+use App\Models\DelinquencyCase;
 use App\Models\MarketStaff;
 use App\Models\Reservation;
 use App\Models\ReservationRequest;
@@ -15,11 +16,12 @@ use App\Models\Vendor;
 use App\Notifications\MarketStaffNotification;
 use App\Rules\PasswordByteLimit;
 use App\Services\MarketStaffActivationService;
+use App\Services\MarketStaffResponsibilityPreviewService;
+use App\Services\MarketStaffResponsibilityTransferService;
 use App\Support\AuditLogger;
 use App\Support\MarketStaffAssignmentNotifier;
 use App\Support\SystemSettings;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
@@ -146,22 +148,11 @@ class MarketStaffController extends Controller
     public function update(
         Request $request,
         MarketStaff $marketStaff,
-        MarketStaffActivationService $activation
+        MarketStaffActivationService $activation,
+        MarketStaffResponsibilityPreviewService $responsibilityPreview
     ) {
         $data = $this->validated($request, $marketStaff);
         $credentials = $this->validatedCredentials($request, $marketStaff);
-
-        if (
-            $marketStaff->status === 'Active' &&
-            $data['status'] === 'Inactive'
-        ) {
-            return back()
-                ->withInput()
-                ->with(
-                    'error',
-                    'You must transfer this staff member’s responsibilities before deactivation.'
-                );
-        }
 
         $wasConfigured = $marketStaff->hasLoginCredentials();
         $setInitialCredentials = ! $wasConfigured && filled($credentials['username'] ?? null);
@@ -173,23 +164,40 @@ class MarketStaffController extends Controller
             $credentials,
             $setInitialCredentials,
             $resetPassword,
-            $activation
+            $activation,
+            $responsibilityPreview,
+            $request
         ): array {
             $lockedStaff = MarketStaff::query()
                 ->whereKey($marketStaff->staff_id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($lockedStaff->status === 'Active' && $data['status'] === 'Inactive') {
-                return ['deactivation_blocked' => true];
-            }
-
+            $previousStatus = $lockedStaff->status;
             $newEmail = array_key_exists('email', $data)
                 ? $data['email']
                 : $lockedStaff->email;
             $emailChanged = $lockedStaff->email !== $newEmail;
-            $reactivated = $lockedStaff->status !== 'Active'
-                && $data['status'] === 'Active';
+            $statusChanged = $previousStatus !== $data['status'];
+            $reactivated = $statusChanged && $data['status'] === 'Active';
+
+            if ($statusChanged && $data['status'] === 'Inactive') {
+                $preview = $responsibilityPreview->preview($lockedStaff, true);
+                if (! $preview['can_deactivate_directly']) {
+                    return [
+                        'deactivation_blocked' => true,
+                        'blocker_message' => $responsibilityPreview
+                            ->deactivationBlockerMessage($preview),
+                    ];
+                }
+
+                if (! $activation->invalidateForDeactivation($lockedStaff)) {
+                    return [
+                        'deactivation_blocked' => true,
+                        'blocker_message' => 'This staff member’s activation email is still being delivered. Try deactivating the account after delivery completes.',
+                    ];
+                }
+            }
 
             if ($emailChanged) {
                 $activation->invalidateForEmailChange($lockedStaff, $newEmail);
@@ -207,8 +215,18 @@ class MarketStaffController extends Controller
                 $this->resetPassword($lockedStaff, $credentials['password']);
             }
 
+            if ($statusChanged) {
+                $this->recordStatusAudit(
+                    $request,
+                    $lockedStaff,
+                    $previousStatus,
+                    $lockedStaff->status
+                );
+            }
+
             return [
                 'deactivation_blocked' => false,
+                'blocker_message' => null,
                 'email_changed' => $emailChanged,
                 'reactivated' => $reactivated,
             ];
@@ -217,10 +235,7 @@ class MarketStaffController extends Controller
         if ($changes['deactivation_blocked']) {
             return back()
                 ->withInput()
-                ->with(
-                    'error',
-                    'You must transfer this staff member’s responsibilities before deactivation.'
-                );
+                ->with('error', $changes['blocker_message']);
         }
 
         $marketStaff->refresh();
@@ -275,7 +290,10 @@ class MarketStaffController extends Controller
     }
 
     // VIEW STAFF DETAILS AND ASSIGNED VENDORS
-    public function show(MarketStaff $marketStaff)
+    public function show(
+        MarketStaff $marketStaff,
+        MarketStaffResponsibilityPreviewService $responsibilityPreview
+    )
     {
         $relations = [
             'vendors' => function ($query) {
@@ -299,59 +317,57 @@ class MarketStaffController extends Controller
             ->orderBy('first_name')
             ->get();
 
-        $assignedBlocks = DB::table('market_staff_blocks')
-            ->where('staff_id', $marketStaff->staff_id)
-            ->orderBy('block_number')
-            ->pluck('block_number');
-
-        $pendingRequestResponsibilityCount = DB::table('reservation_request_stall as request_stalls')
-            ->join(
-                'reservation_requests as requests',
-                'requests.request_id',
-                '=',
-                'request_stalls.request_id'
-            )
-            ->where('request_stalls.responsible_staff_id', $marketStaff->staff_id)
-            ->where('requests.request_status', ReservationRequest::STATUS_PENDING)
-            ->count();
-
-        $unfinalizedReservationResponsibilityCount = DB::table('reservation_stall as reservation_stalls')
-            ->join(
-                'reservation as reservations',
-                'reservations.reservation_id',
-                '=',
-                'reservation_stalls.reservation_id'
-            )
-            ->where('reservation_stalls.responsible_staff_id', $marketStaff->staff_id)
-            ->where(function ($query): void {
-                $query->whereNull('reservations.contract_finalization_status')
+        $responsibilityPreviewData = $responsibilityPreview->preview($marketStaff);
+        $assignedBlocks = $responsibilityPreviewData['blocks']->pluck('block_number');
+        $transferHistory = AuditLog::query()
+            ->whereIn('module', [
+                'Market Staff Management',
+                'Market Staff Responsibility Transfer',
+            ])
+            ->whereIn('action', [
+                'staff_activated',
+                'staff_deactivated',
+                'market_staff_responsibilities_transferred',
+                'market_staff_selected_block_responsibilities_transferred',
+            ])
+            ->where(function ($query) use ($marketStaff): void {
+                $query->where('affected_record_id', (string) $marketStaff->staff_id)
                     ->orWhere(
-                        'reservations.contract_finalization_status',
-                        '!=',
-                        Reservation::CONTRACT_FINALIZED
+                        'description',
+                        'like',
+                        '%Replacement Market Staff: % (ID #'.$marketStaff->staff_id.').%'
                     );
             })
-            ->count();
+            ->orderByDesc('created_at')
+            ->orderByDesc('audit_id')
+            ->limit(20)
+            ->get();
 
         return view('admin.market-staff.show', [
             'staffMember' => $marketStaff,
             'activeStaff' => $activeStaff,
             'assignedBlocks' => $assignedBlocks,
-            'pendingRequestResponsibilityCount' => $pendingRequestResponsibilityCount,
-            'unfinalizedReservationResponsibilityCount' => $unfinalizedReservationResponsibilityCount,
+            'responsibilityPreview' => $responsibilityPreviewData,
+            'transferHistory' => $transferHistory,
+            'pendingRequestResponsibilityCount' => $responsibilityPreviewData['counts']['pending_request_responsibilities'],
+            'unfinalizedReservationResponsibilityCount' => $responsibilityPreviewData['counts']['unfinalized_reservation_responsibilities'],
         ]);
     }
 
     // ACTIVATE OR DEACTIVATE STAFF
     public function toggleStatus(
+        Request $request,
         MarketStaff $marketStaff,
-        MarketStaffActivationService $activation
+        MarketStaffActivationService $activation,
+        MarketStaffResponsibilityPreviewService $responsibilityPreview
     ) {
         $shouldDeactivate = $marketStaff->status === 'Active';
         $result = DB::transaction(function () use (
+            $request,
             $marketStaff,
             $shouldDeactivate,
-            $activation
+            $activation,
+            $responsibilityPreview
         ): array {
             $lockedStaff = MarketStaff::query()
                 ->where('staff_id', $marketStaff->staff_id)
@@ -363,48 +379,30 @@ class MarketStaffController extends Controller
                     return ['action' => 'already_inactive', 'staff' => $lockedStaff];
                 }
 
-                $hasResponsibilities = $lockedStaff->vendors()->exists()
-                    || $lockedStaff->stalls()->exists()
-                    || DB::table('market_staff_blocks')
-                        ->where('staff_id', $lockedStaff->staff_id)
-                        ->exists()
-                    || DB::table('reservation_request_stall as request_stalls')
-                        ->join(
-                            'reservation_requests as requests',
-                            'requests.request_id',
-                            '=',
-                            'request_stalls.request_id'
-                        )
-                        ->where('request_stalls.responsible_staff_id', $lockedStaff->staff_id)
-                        ->where('requests.request_status', ReservationRequest::STATUS_PENDING)
-                        ->exists()
-                    || DB::table('reservation_stall as reservation_stalls')
-                        ->join(
-                            'reservation as reservations',
-                            'reservations.reservation_id',
-                            '=',
-                            'reservation_stalls.reservation_id'
-                        )
-                        ->where('reservation_stalls.responsible_staff_id', $lockedStaff->staff_id)
-                        ->where(function ($query): void {
-                            $query->whereNull('reservations.contract_finalization_status')
-                                ->orWhere(
-                                    'reservations.contract_finalization_status',
-                                    '!=',
-                                    Reservation::CONTRACT_FINALIZED
-                                );
-                        })
-                        ->exists();
-
-                if ($hasResponsibilities) {
-                    return ['action' => 'blocked', 'staff' => $lockedStaff];
+                $preview = $responsibilityPreview->preview($lockedStaff, true);
+                if (! $preview['can_deactivate_directly']) {
+                    return [
+                        'action' => 'blocked',
+                        'staff' => $lockedStaff,
+                        'message' => $responsibilityPreview
+                            ->deactivationBlockerMessage($preview),
+                    ];
                 }
 
                 if (! $activation->invalidateForDeactivation($lockedStaff)) {
-                    return ['action' => 'activation_email_in_progress', 'staff' => $lockedStaff];
+                    return [
+                        'action' => 'activation_email_in_progress',
+                        'staff' => $lockedStaff,
+                    ];
                 }
 
                 $lockedStaff->update(['status' => 'Inactive']);
+                $this->recordStatusAudit(
+                    $request,
+                    $lockedStaff,
+                    'Active',
+                    'Inactive'
+                );
 
                 return ['action' => 'deactivated', 'staff' => $lockedStaff];
             }
@@ -414,6 +412,12 @@ class MarketStaffController extends Controller
             }
 
             $lockedStaff->update(['status' => 'Active']);
+            $this->recordStatusAudit(
+                $request,
+                $lockedStaff,
+                'Inactive',
+                'Active'
+            );
 
             return ['action' => 'activated', 'staff' => $lockedStaff];
         }, 3);
@@ -423,10 +427,7 @@ class MarketStaffController extends Controller
         if ($result['action'] === 'blocked') {
             return redirect()
                 ->route('admin.market-staff.show', $staffMember)
-                ->with(
-                    'error',
-                    'Transfer this staff member’s vendors, stalls, blocks, pending reservation-request responsibilities, and unfinalized reservation responsibilities to an active replacement before deactivation.'
-                );
+                ->with('error', $result['message']);
         }
 
         if ($result['action'] === 'activation_email_in_progress') {
@@ -646,7 +647,9 @@ class MarketStaffController extends Controller
     public function transferSelectedBlocks(
         Request $request,
         MarketStaff $marketStaff,
-        MarketStaffAssignmentNotifier $assignmentNotifier
+        MarketStaffAssignmentNotifier $assignmentNotifier,
+        MarketStaffResponsibilityPreviewService $responsibilityPreview,
+        MarketStaffResponsibilityTransferService $responsibilityTransfer
     ) {
         $data = $request->validate([
             'replacement_staff_id' => [
@@ -677,19 +680,16 @@ class MarketStaffController extends Controller
                 $data,
                 $marketStaff,
                 $assignmentNotifier,
+                $responsibilityPreview,
+                $responsibilityTransfer,
                 $request,
                 $administrator
             ): void {
 
-                $lockedStaff = MarketStaff::query()
-                    ->whereIn('staff_id', [
-                        (int) $marketStaff->staff_id,
-                        (int) $data['replacement_staff_id'],
-                    ])
-                    ->orderBy('staff_id')
-                    ->lockForUpdate()
-                    ->get()
-                    ->keyBy('staff_id');
+                $lockedStaff = $responsibilityTransfer->lockStaffAccounts([
+                    (int) $marketStaff->staff_id,
+                    (int) $data['replacement_staff_id'],
+                ]);
                 $originalStaff = $lockedStaff->get((int) $marketStaff->staff_id);
                 $replacementStaff = $lockedStaff->get((int) $data['replacement_staff_id']);
 
@@ -721,6 +721,8 @@ class MarketStaffController extends Controller
                         'Please select a different destination staff member.'
                     );
                 }
+
+                $preflight = $responsibilityPreview->preview($originalStaff, true);
 
                 // VERIFY SELECTED BLOCK ASSIGNMENTS.
                 $blockAssignments = DB::table('market_staff_blocks')
@@ -759,6 +761,18 @@ class MarketStaffController extends Controller
                     ->all();
 
                 $selectedStallIds = $candidateStallIds;
+                $selectedConflicts = $preflight['conflicts']
+                    ->filter(fn (array $conflict): bool => in_array(
+                        (int) $conflict['stall_id'],
+                        $selectedStallIds,
+                        true
+                    ));
+                if ($selectedConflicts->isNotEmpty()) {
+                    throw new \RuntimeException(
+                        $selectedConflicts->first()['reason']
+                            .' Review the selected block responsibilities before transferring.'
+                    );
+                }
 
                 $pendingRequests = ReservationRequest::query()
                     ->where('request_status', ReservationRequest::STATUS_PENDING)
@@ -812,6 +826,120 @@ class MarketStaffController extends Controller
                     ->orderBy('stall_id')
                     ->lockForUpdate()
                     ->get();
+                $hasSelectedOutgoingResponsibility = function ($query) use (
+                    $selectedStallIds,
+                    $previousStaffId
+                ): void {
+                    $query->whereIn('stall_id', $selectedStallIds)
+                        ->where('responsible_staff_id', $previousStaffId);
+                };
+                $delinquencyCases = DelinquencyCase::query()
+                    ->where('case_status', '!=', 'Resolved')
+                    ->where('operational_staff_id', $previousStaffId)
+                    ->where(function ($query) use (
+                        $hasSelectedOutgoingResponsibility
+                    ): void {
+                        $query->whereHas(
+                            'reservation.stallResponsibilities',
+                            $hasSelectedOutgoingResponsibility
+                        )->orWhereHas(
+                            'installment.schedule.reservation.stallResponsibilities',
+                            $hasSelectedOutgoingResponsibility
+                        );
+                    })
+                    ->orderBy('case_id')
+                    ->lockForUpdate()
+                    ->get();
+
+                $installmentIds = $delinquencyCases
+                    ->pluck('installment_id')
+                    ->filter()
+                    ->map(fn ($installmentId): int => (int) $installmentId)
+                    ->unique()
+                    ->values();
+                $installmentItems = $installmentIds->isEmpty()
+                    ? collect()
+                    : DB::table('installment_schedule_items')
+                        ->whereIn('installment_id', $installmentIds)
+                        ->orderBy('installment_id')
+                        ->lockForUpdate()
+                        ->get(['installment_id', 'schedule_id'])
+                        ->keyBy('installment_id');
+                $scheduleIds = $installmentItems
+                    ->pluck('schedule_id')
+                    ->unique()
+                    ->values();
+                $installmentSchedules = $scheduleIds->isEmpty()
+                    ? collect()
+                    : DB::table('installment_schedule')
+                        ->whereIn('schedule_id', $scheduleIds)
+                        ->orderBy('schedule_id')
+                        ->lockForUpdate()
+                        ->get(['schedule_id', 'reservation_id'])
+                        ->keyBy('schedule_id');
+
+                foreach ($delinquencyCases as $case) {
+                    if ($case->installment_id === null) {
+                        continue;
+                    }
+
+                    $installment = $installmentItems->get((int) $case->installment_id);
+                    $schedule = $installment
+                        ? $installmentSchedules->get((int) $installment->schedule_id)
+                        : null;
+
+                    if (
+                        ! $schedule
+                        || (int) $schedule->reservation_id !== (int) $case->reservation_id
+                    ) {
+                        throw new \RuntimeException(
+                            "Delinquency case {$case->code} has inconsistent reservation and installment links. Resolve it before transferring selected blocks."
+                        );
+                    }
+                }
+
+                $caseReservationIds = $delinquencyCases
+                    ->pluck('reservation_id')
+                    ->map(fn ($reservationId): int => (int) $reservationId)
+                    ->unique()
+                    ->values();
+                $caseStallResponsibilities = $caseReservationIds->isEmpty()
+                    ? collect()
+                    : ReservationStall::query()
+                        ->whereIn('reservation_id', $caseReservationIds)
+                        ->orderBy('reservation_id')
+                        ->orderBy('stall_id')
+                        ->lockForUpdate()
+                        ->get()
+                        ->groupBy('reservation_id');
+
+                foreach ($delinquencyCases as $case) {
+                    $caseResponsibilities = $caseStallResponsibilities->get(
+                        (int) $case->reservation_id,
+                        collect()
+                    );
+                    $hasSelectedResponsibility = $caseResponsibilities->contains(
+                        fn (ReservationStall $row): bool =>
+                            (int) $row->responsible_staff_id === $previousStaffId
+                            && in_array((int) $row->stall_id, $selectedStallIds, true)
+                    );
+
+                    if (! $hasSelectedResponsibility) {
+                        throw new \RuntimeException(
+                            "Delinquency case {$case->code} changed during transfer. Refresh the page and retry."
+                        );
+                    }
+
+                    $hasUnselectedResponsibility = $caseResponsibilities->contains(
+                        fn (ReservationStall $row): bool =>
+                            ! in_array((int) $row->stall_id, $selectedStallIds, true)
+                    );
+                    if ($hasUnselectedResponsibility) {
+                        throw new \RuntimeException(
+                            "Delinquency case {$case->code} spans selected and unselected reservation-stall responsibilities. Select all related blocks together or resolve the case assignment separately before retrying."
+                        );
+                    }
+                }
 
                 $selectedStalls = Stall::query()
                     ->whereIn('stall_id', $candidateStallIds)
@@ -1002,6 +1130,19 @@ class MarketStaffController extends Controller
                 }
 
                 // TRANSFER AFFECTED VENDORS.
+                if ($vendorIdsToTransfer !== []) {
+                    $hasPendingVendorUpdate = DB::table('vendor_approval_requests')
+                        ->whereIn('vendor_id', $vendorIdsToTransfer)
+                        ->where('request_type', 'update')
+                        ->where('status', 'Pending')
+                        ->exists();
+                    if ($hasPendingVendorUpdate) {
+                        throw new \RuntimeException(
+                            'Resolve pending vendor profile update requests before transferring their vendor assignment.'
+                        );
+                    }
+                }
+
                 $vendorCount = 0;
                 if ($vendorIdsToTransfer !== []) {
                     $vendorCount = Vendor::query()
@@ -1035,7 +1176,7 @@ class MarketStaffController extends Controller
 
                 $transferredAt = now();
                 foreach ($vendorIdsToTransfer as $vendorId) {
-                    $this->recordTransferAudit(
+                    $responsibilityTransfer->recordTransferAudit(
                         $request,
                         $administrator,
                         'vendor_assignment_transferred',
@@ -1053,7 +1194,7 @@ class MarketStaffController extends Controller
                 }
 
                 foreach ($selectedStalls as $stall) {
-                    $this->recordTransferAudit(
+                    $responsibilityTransfer->recordTransferAudit(
                         $request,
                         $administrator,
                         'registered_stall_assignment_transferred',
@@ -1072,7 +1213,7 @@ class MarketStaffController extends Controller
                 }
 
                 foreach ($blockAssignments as $block) {
-                    $this->recordTransferAudit(
+                    $responsibilityTransfer->recordTransferAudit(
                         $request,
                         $administrator,
                         'market_staff_block_assignment_transferred',
@@ -1091,102 +1232,67 @@ class MarketStaffController extends Controller
                 }
 
                 foreach ($requestResponsibilities as $responsibility) {
-                    $updated = DB::table('reservation_request_stall')
-                        ->where('request_id', $responsibility->request_id)
-                        ->where('stall_id', $responsibility->stall_id)
-                        ->where('responsible_staff_id', $previousStaffId)
-                        ->update(['responsible_staff_id' => $replacementStaffId]);
-
-                    if ($updated !== 1) {
-                        throw new \RuntimeException(
-                            'A pending request responsibility changed during transfer.'
-                        );
-                    }
-
-                    $coordinatorId = $responsibility->request?->staff_id;
-                    $this->recordTransferAudit(
+                    $responsibilityTransfer->transferRequestStallResponsibility(
                         $request,
                         $administrator,
-                        'reservation_request_stall_responsibility_transferred',
-                        sprintf(
-                            'Pending request #%d, stall #%d: responsible Market Staff changed from %s (ID #%d) to %s (ID #%d). Original request coordinator remains %s.',
-                            $responsibility->request_id,
-                            $responsibility->stall_id,
-                            $originalStaff->full_name,
-                            $previousStaffId,
-                            $replacementStaff->full_name,
-                            $replacementStaffId,
-                            $coordinatorId === null
-                                ? 'unavailable'
-                                : "Market Staff ID #{$coordinatorId}"
-                        ),
-                        (int) $responsibility->request_id,
-                        $transferredAt
+                        $responsibility,
+                        $originalStaff,
+                        $replacementStaff,
+                        $transferredAt,
+                        'A pending request responsibility changed during transfer.'
                     );
                 }
 
                 foreach ($reservationResponsibilities as $responsibility) {
-                    $previousVerification = [
-                        'status' => $responsibility->staff_verification_status,
-                        'verified_by_id' => $responsibility->staff_verified_by_id,
-                        'verified_by_name' => $responsibility->staff_verified_by_name,
-                        'verified_at' => $responsibility->staff_verified_at,
-                        'remarks' => $responsibility->staff_verification_remarks,
-                    ];
-                    $updated = DB::table('reservation_stall')
-                        ->where('reservation_id', $responsibility->reservation_id)
-                        ->where('stall_id', $responsibility->stall_id)
-                        ->where('responsible_staff_id', $previousStaffId)
-                        ->update([
-                            'responsible_staff_id' => $replacementStaffId,
-                            'staff_verification_status' => ReservationStall::VERIFICATION_PENDING,
-                            'staff_verified_by_id' => null,
-                            'staff_verified_by_name' => null,
-                            'staff_verified_at' => null,
-                            'staff_verification_remarks' => null,
-                        ]);
+                    $responsibilityTransfer->transferReservationStallResponsibility(
+                        $request,
+                        $administrator,
+                        $responsibility,
+                        $originalStaff,
+                        $replacementStaff,
+                        $transferredAt,
+                        'A reservation responsibility changed during transfer.'
+                    );
+                }
 
+                foreach ($delinquencyCases as $case) {
+                    $updated = DB::table('delinquency_cases')
+                        ->where('case_id', $case->case_id)
+                        ->where('case_status', '!=', 'Resolved')
+                        ->where('operational_staff_id', $previousStaffId)
+                        ->update(['operational_staff_id' => $replacementStaffId]);
                     if ($updated !== 1) {
                         throw new \RuntimeException(
-                            'A reservation responsibility changed during transfer.'
+                            "Delinquency case {$case->code} changed during transfer."
                         );
                     }
 
-                    $verificationSnapshot = json_encode(
-                        $previousVerification,
-                        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
-                    );
-                    $this->recordTransferAudit(
+                    $responsibilityTransfer->recordTransferAudit(
                         $request,
                         $administrator,
-                        'reservation_stall_responsibility_transferred',
-                        sprintf(
-                            'Reservation #%d, stall #%d: responsible Market Staff changed from %s (ID #%d) to %s (ID #%d). Previous verification snapshot: %s. Live verification reset to Pending.',
-                            $responsibility->reservation_id,
-                            $responsibility->stall_id,
-                            $originalStaff->full_name,
-                            $previousStaffId,
-                            $replacementStaff->full_name,
-                            $replacementStaffId,
-                            $verificationSnapshot
-                        ),
-                        (int) $responsibility->reservation_id,
-                        $transferredAt
+                        'delinquency_operational_assignment_transferred',
+                        "{$case->code} operational Market Staff assignment changed from "
+                            ."{$originalStaff->full_name} (ID #{$previousStaffId}) to "
+                            ."{$replacementStaff->full_name} (ID #{$replacementStaffId}). "
+                            .'Finalized reservation responsibility and case history were unchanged.',
+                        (int) $case->case_id,
+                        now()
                     );
                 }
 
                 sort($selectedBlocks);
                 $blockSummary = implode(', ', $selectedBlocks);
                 $summary = sprintf(
-                    'Blocks %s; %d stall(s) and %d vendor(s) transferred; %d affected vendor assignment(s) retained; %d pending request-stall responsibility(ies) and %d unfinalized reservation-stall responsibility(ies) transferred.',
+                    'Blocks %s; %d stall(s) and %d vendor(s) transferred; %d affected vendor assignment(s) retained; %d pending request-stall responsibility(ies), %d unfinalized reservation-stall responsibility(ies), and %d delinquency case(s) assigned.',
                     $blockSummary,
                     $stallCount,
                     $vendorCount,
                     $retainedVendorCount,
                     $requestResponsibilities->count(),
-                    $reservationResponsibilities->count()
+                    $reservationResponsibilities->count(),
+                    $delinquencyCases->count()
                 );
-                $this->recordTransferAudit(
+                $responsibilityTransfer->recordTransferAudit(
                     $request,
                     $administrator,
                     'market_staff_selected_block_responsibilities_transferred',
@@ -1256,11 +1362,25 @@ class MarketStaffController extends Controller
         Request $request,
         MarketStaff $marketStaff,
         MarketStaffAssignmentNotifier $assignmentNotifier,
-        MarketStaffActivationService $activation
+        MarketStaffActivationService $activation,
+        MarketStaffResponsibilityPreviewService $responsibilityPreview,
+        MarketStaffResponsibilityTransferService $responsibilityTransfer
     ) {
         $data = $request->validate([
             'replacement_staff_id' => [
                 'required',
+                'integer',
+                'exists:market_staff,staff_id',
+            ],
+            'block_replacements' => ['sometimes', 'array'],
+            'block_replacements.*' => [
+                'nullable',
+                'integer',
+                'exists:market_staff,staff_id',
+            ],
+            'delinquency_replacements' => ['sometimes', 'array'],
+            'delinquency_replacements.*' => [
+                'nullable',
                 'integer',
                 'exists:market_staff,staff_id',
             ],
@@ -1276,19 +1396,29 @@ class MarketStaffController extends Controller
                 $marketStaff,
                 $administrator,
                 $assignmentNotifier,
-                $activation
+                $activation,
+                $responsibilityPreview,
+                $responsibilityTransfer
             ): string {
-                $lockedStaff = MarketStaff::query()
-                    ->whereIn('staff_id', [
-                        (int) $marketStaff->staff_id,
-                        (int) $data['replacement_staff_id'],
-                    ])
-                    ->orderBy('staff_id')
-                    ->lockForUpdate()
-                    ->get()
-                    ->keyBy('staff_id');
+                $replacementIds = collect([
+                    $data['replacement_staff_id'],
+                    ...array_values($data['block_replacements'] ?? []),
+                    ...array_values($data['delinquency_replacements'] ?? []),
+                ])->filter(fn ($id): bool => $id !== null && $id !== '')
+                    ->map(fn ($id): int => (int) $id)
+                    ->unique()
+                    ->sort()
+                    ->values();
+                $lockedStaff = $responsibilityTransfer->lockStaffAccounts(
+                    [...$replacementIds->all(), (int) $marketStaff->staff_id]
+                );
                 $originalStaff = $lockedStaff->get((int) $marketStaff->staff_id);
-                $replacementStaff = $lockedStaff->get((int) $data['replacement_staff_id']);
+                $replacementStaffId = (int) $data['replacement_staff_id'];
+                $replacementStaff = $lockedStaff->get($replacementStaffId);
+                $replacementStaffById = $lockedStaff->filter(
+                    fn (MarketStaff $candidate): bool =>
+                        (int) $candidate->staff_id !== (int) $marketStaff->staff_id
+                );
 
                 if (! $originalStaff || ! $replacementStaff) {
                     throw new \RuntimeException('The outgoing or replacement Staff account no longer exists.');
@@ -1299,23 +1429,18 @@ class MarketStaffController extends Controller
                         'Only active staff members can transfer responsibilities.'
                     );
                 }
-
-                if (! $replacementStaff->isEligibleForResponsibilities()) {
-                    throw new \RuntimeException(
-                        'The replacement Staff member must be Active and complete account activation.'
-                    );
-                }
-
-                if ((int) $originalStaff->staff_id === (int) $replacementStaff->staff_id) {
+                if ($replacementStaffId === (int) $marketStaff->staff_id) {
                     throw new \RuntimeException(
                         'Please select a different replacement staff member.'
                     );
                 }
 
-                if (! $activation->invalidateForDeactivation($originalStaff)) {
-                    throw new \RuntimeException(
-                        'This staff member’s activation email is still being delivered. Try transferring responsibilities after delivery completes.'
-                    );
+                foreach ($replacementStaffById as $candidate) {
+                    if (! $candidate->isEligibleForResponsibilities()) {
+                        throw new \RuntimeException(
+                            'Every replacement Staff member must be Active and complete account activation.'
+                        );
+                    }
                 }
 
                 $previousStaffId = (int) $originalStaff->staff_id;
@@ -1332,6 +1457,57 @@ class MarketStaffController extends Controller
                     ->orderBy('id')
                     ->lockForUpdate()
                     ->get(['id', 'block_number']);
+                $assignedBlockNumbers = $blocks
+                    ->pluck('block_number')
+                    ->map(fn ($block): int => (int) $block)
+                    ->all();
+                $requestedBlockNumbers = array_map(
+                    'intval',
+                    array_keys($data['block_replacements'] ?? [])
+                );
+                if (array_diff($requestedBlockNumbers, $assignedBlockNumbers) !== []) {
+                    throw new \RuntimeException(
+                        'A replacement was selected for a block that is not assigned to this staff member.'
+                    );
+                }
+                $blockReplacementIds = [];
+                foreach ($blocks as $block) {
+                    $blockNumber = (int) $block->block_number;
+                    $selectedReplacementId = $data['block_replacements'][(string) $blockNumber]
+                        ?? $data['block_replacements'][$blockNumber]
+                        ?? $replacementStaffId;
+                    if ($selectedReplacementId === null || $selectedReplacementId === '') {
+                        $selectedReplacementId = $replacementStaffId;
+                    }
+                    $selectedReplacementId = (int) $selectedReplacementId;
+                    if (
+                        ! $lockedStaff->get($selectedReplacementId)
+                        || $selectedReplacementId === $previousStaffId
+                    ) {
+                        throw new \RuntimeException(
+                            "Block #{$blockNumber} must be assigned to an eligible replacement staff member."
+                        );
+                    }
+                    $blockReplacementIds[$blockNumber] = $selectedReplacementId;
+                }
+
+                $preview = $responsibilityPreview->preview($originalStaff, true);
+                if ($preview['pending_vendor_approval_requests']->isNotEmpty()) {
+                    throw new \RuntimeException(
+                        'Resolve all pending vendor approval requests through the Market Admin approval workflow before full staff deactivation.'
+                    );
+                }
+                if ($preview['conflicts']->isNotEmpty()) {
+                    throw new \RuntimeException(
+                        $preview['conflicts']->first()['reason']
+                            .' Review the assignment before transferring responsibilities.'
+                    );
+                }
+                if (! $activation->invalidateForDeactivation($originalStaff)) {
+                    throw new \RuntimeException(
+                        'This staff member’s activation email is still being delivered. Try transferring responsibilities after delivery completes.'
+                    );
+                }
 
                 $pendingRequests = ReservationRequest::query()
                     ->where('request_status', ReservationRequest::STATUS_PENDING)
@@ -1412,7 +1588,7 @@ class MarketStaffController extends Controller
                         ! $stall
                         || ! in_array(
                             (int) $stall->staff_id,
-                            [$previousStaffId, $replacementStaffId],
+                            array_merge([$previousStaffId], $replacementStaffById->keys()->map('intval')->all()),
                             true
                         )
                     ) {
@@ -1422,46 +1598,93 @@ class MarketStaffController extends Controller
                     }
                 }
 
-                $vendorIds = $vendors->pluck('vendor_id');
-                $vendorCount = $vendorIds->isEmpty()
-                    ? 0
-                    : Vendor::query()
-                        ->whereIn('vendor_id', $vendorIds)
+                $vendorRecipientIds = [];
+                foreach ($vendors as $vendor) {
+                    $vendorStallIds = DB::table('reservation_stall')
+                        ->join(
+                            'reservation',
+                            'reservation.reservation_id',
+                            '=',
+                            'reservation_stall.reservation_id'
+                        )
+                        ->join('stall', 'stall.stall_id', '=', 'reservation_stall.stall_id')
+                        ->where('reservation.vendor_id', $vendor->vendor_id)
+                        ->where('stall.staff_id', $previousStaffId)
+                        ->distinct()
+                        ->pluck('stall.stall_id');
+                    $targets = $vendorStallIds
+                        ->map(fn ($stallId): int => $this->replacementForStall(
+                            $lockedStalls->get((int) $stallId),
+                            $blockReplacementIds,
+                            $replacementStaffId
+                        ))
+                        ->unique()
+                        ->values();
+
+                    if ($targets->count() > 1) {
+                        throw new \RuntimeException(
+                            "Vendor #{$vendor->vendor_id} has stalls allocated to multiple replacements. Keep all of one vendor’s stalls with one replacement."
+                        );
+                    }
+                    $vendorRecipientIds[(int) $vendor->vendor_id] = (int) ($targets->first() ?? $replacementStaffId);
+                }
+
+                $vendorCount = 0;
+                foreach ($vendors as $vendor) {
+                    $targetId = $vendorRecipientIds[(int) $vendor->vendor_id];
+                    $updated = Vendor::query()
+                        ->where('vendor_id', $vendor->vendor_id)
                         ->where('staff_id', $previousStaffId)
-                        ->update(['staff_id' => $replacementStaffId]);
-                if ($vendorCount !== $vendors->count()) {
-                    throw new \RuntimeException('Vendor assignments changed during transfer. No responsibilities were transferred.');
+                        ->update(['staff_id' => $targetId]);
+                    if ($updated !== 1) {
+                        throw new \RuntimeException('Vendor assignments changed during transfer. No responsibilities were transferred.');
+                    }
+                    $vendorCount += $updated;
                 }
 
                 $stallIdsToTransfer = $lockedStalls
                     ->where('staff_id', $previousStaffId)
                     ->pluck('stall_id');
-                $stallCount = $stallIdsToTransfer->isEmpty()
-                    ? 0
-                    : Stall::query()
-                        ->whereIn('stall_id', $stallIdsToTransfer)
+                $stallCount = 0;
+                foreach ($stallIdsToTransfer as $stallId) {
+                    $stall = $lockedStalls->get((int) $stallId);
+                    $targetId = $this->replacementForStall(
+                        $stall,
+                        $blockReplacementIds,
+                        $replacementStaffId
+                    );
+                    $updated = Stall::query()
+                        ->where('stall_id', $stallId)
                         ->where('staff_id', $previousStaffId)
-                        ->update(['staff_id' => $replacementStaffId]);
-                if ($stallCount !== $stallIdsToTransfer->count()) {
-                    throw new \RuntimeException('Stall assignments changed during transfer. No responsibilities were transferred.');
+                        ->update(['staff_id' => $targetId]);
+                    if ($updated !== 1) {
+                        throw new \RuntimeException('Stall assignments changed during transfer. No responsibilities were transferred.');
+                    }
+                    $stallCount += $updated;
                 }
 
-                $blockCount = $blocks->isEmpty()
-                    ? 0
-                    : DB::table('market_staff_blocks')
-                        ->whereIn('id', $blocks->pluck('id'))
+                $blockCount = 0;
+                foreach ($blocks as $block) {
+                    $targetId = $blockReplacementIds[(int) $block->block_number];
+                    $updated = DB::table('market_staff_blocks')
+                        ->where('id', $block->id)
                         ->where('staff_id', $previousStaffId)
                         ->update([
-                            'staff_id' => $replacementStaffId,
+                            'staff_id' => $targetId,
                             'updated_at' => now(),
                         ]);
-                if ($blockCount !== $blocks->count()) {
-                    throw new \RuntimeException('Block assignments changed during transfer. No responsibilities were transferred.');
+                    if ($updated !== 1) {
+                        throw new \RuntimeException('Block assignments changed during transfer. No responsibilities were transferred.');
+                    }
+                    $blockCount += $updated;
                 }
 
                 $transferredAt = now();
                 foreach ($vendors as $vendor) {
-                    $this->recordTransferAudit(
+                    $target = $lockedStaff->get(
+                        $vendorRecipientIds[(int) $vendor->vendor_id]
+                    );
+                    $responsibilityTransfer->recordTransferAudit(
                         $request,
                         $administrator,
                         'vendor_assignment_transferred',
@@ -1470,8 +1693,8 @@ class MarketStaffController extends Controller
                             $vendor->vendor_id,
                             $originalStaff->full_name,
                             $previousStaffId,
-                            $replacementStaff->full_name,
-                            $replacementStaffId
+                            $target->full_name,
+                            $target->staff_id
                         ),
                         (int) $vendor->vendor_id,
                         $transferredAt
@@ -1480,7 +1703,12 @@ class MarketStaffController extends Controller
 
                 foreach ($stallIdsToTransfer as $stallId) {
                     $stall = $lockedStalls->get((int) $stallId);
-                    $this->recordTransferAudit(
+                    $target = $lockedStaff->get($this->replacementForStall(
+                        $stall,
+                        $blockReplacementIds,
+                        $replacementStaffId
+                    ));
+                    $responsibilityTransfer->recordTransferAudit(
                         $request,
                         $administrator,
                         'registered_stall_assignment_transferred',
@@ -1490,8 +1718,8 @@ class MarketStaffController extends Controller
                             $stall->stall_number,
                             $originalStaff->full_name,
                             $previousStaffId,
-                            $replacementStaff->full_name,
-                            $replacementStaffId
+                            $target->full_name,
+                            $target->staff_id
                         ),
                         (int) $stall->stall_id,
                         $transferredAt
@@ -1499,7 +1727,10 @@ class MarketStaffController extends Controller
                 }
 
                 foreach ($blocks as $block) {
-                    $this->recordTransferAudit(
+                    $target = $lockedStaff->get(
+                        $blockReplacementIds[(int) $block->block_number]
+                    );
+                    $responsibilityTransfer->recordTransferAudit(
                         $request,
                         $administrator,
                         'market_staff_block_assignment_transferred',
@@ -1509,8 +1740,8 @@ class MarketStaffController extends Controller
                             $block->id,
                             $originalStaff->full_name,
                             $previousStaffId,
-                            $replacementStaff->full_name,
-                            $replacementStaffId
+                            $target->full_name,
+                            $target->staff_id
                         ),
                         (int) $block->id,
                         $transferredAt
@@ -1518,133 +1749,201 @@ class MarketStaffController extends Controller
                 }
 
                 foreach ($requestResponsibilities as $responsibility) {
-                    $updated = DB::table('reservation_request_stall')
-                        ->where('request_id', $responsibility->request_id)
-                        ->where('stall_id', $responsibility->stall_id)
-                        ->where('responsible_staff_id', $previousStaffId)
-                        ->update(['responsible_staff_id' => $replacementStaffId]);
-
-                    if ($updated !== 1) {
-                        throw new \RuntimeException('A pending request responsibility changed during transfer. No responsibilities were transferred.');
+                    $targetId = $this->replacementForStall(
+                        $lockedStalls->get((int) $responsibility->stall_id),
+                        $blockReplacementIds,
+                        $replacementStaffId
+                    );
+                    $target = $lockedStaff->get($targetId);
+                    $stall = $lockedStalls->get((int) $responsibility->stall_id);
+                    if (
+                        ! $stall
+                        || ! in_array((int) $stall->staff_id, [$previousStaffId, $targetId], true)
+                    ) {
+                        throw new \RuntimeException(
+                            "Pending request #{$responsibility->request_id} has a conflicting stall allocation."
+                        );
                     }
-
-                    $requestCoordinatorId = $responsibility->request?->staff_id;
-                    $this->recordTransferAudit(
+                    $responsibilityTransfer->transferRequestStallResponsibility(
                         $request,
                         $administrator,
-                        'reservation_request_stall_responsibility_transferred',
-                        sprintf(
-                            'Pending request #%d, stall #%d: responsible Market Staff changed from %s (ID #%d) to %s (ID #%d). Original request coordinator remains %s.',
-                            $responsibility->request_id,
-                            $responsibility->stall_id,
-                            $originalStaff->full_name,
-                            $previousStaffId,
-                            $replacementStaff->full_name,
-                            $replacementStaffId,
-                            $requestCoordinatorId === null
-                                ? 'unavailable'
-                                : "Market Staff ID #{$requestCoordinatorId}"
-                        ),
-                        (int) $responsibility->request_id,
-                        $transferredAt
+                        $responsibility,
+                        $originalStaff,
+                        $target,
+                        $transferredAt,
+                        'A pending request responsibility changed during transfer. No responsibilities were transferred.'
                     );
                 }
 
                 foreach ($reservationResponsibilities as $responsibility) {
-                    $previousVerification = [
-                        'status' => $responsibility->staff_verification_status,
-                        'verified_by_id' => $responsibility->staff_verified_by_id,
-                        'verified_by_name' => $responsibility->staff_verified_by_name,
-                        'verified_at' => $responsibility->staff_verified_at,
-                        'remarks' => $responsibility->staff_verification_remarks,
-                    ];
-                    $updated = DB::table('reservation_stall')
-                        ->where('reservation_id', $responsibility->reservation_id)
-                        ->where('stall_id', $responsibility->stall_id)
-                        ->where('responsible_staff_id', $previousStaffId)
-                        ->update([
-                            'responsible_staff_id' => $replacementStaffId,
-                            'staff_verification_status' => ReservationStall::VERIFICATION_PENDING,
-                            'staff_verified_by_id' => null,
-                            'staff_verified_by_name' => null,
-                            'staff_verified_at' => null,
-                            'staff_verification_remarks' => null,
-                        ]);
-
-                    if ($updated !== 1) {
-                        throw new \RuntimeException('A reservation responsibility changed during transfer. No responsibilities were transferred.');
-                    }
-
-                    $verificationSnapshot = json_encode(
-                        $previousVerification,
-                        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
+                    $targetId = $this->replacementForStall(
+                        $lockedStalls->get((int) $responsibility->stall_id),
+                        $blockReplacementIds,
+                        $replacementStaffId
                     );
-                    $this->recordTransferAudit(
+                    $target = $lockedStaff->get($targetId);
+                    $stall = $lockedStalls->get((int) $responsibility->stall_id);
+                    if (
+                        ! $stall
+                        || ! in_array((int) $stall->staff_id, [$previousStaffId, $targetId], true)
+                    ) {
+                        throw new \RuntimeException(
+                            "Reservation #{$responsibility->reservation_id} has a conflicting stall allocation."
+                        );
+                    }
+                    $responsibilityTransfer->transferReservationStallResponsibility(
                         $request,
                         $administrator,
-                        'reservation_stall_responsibility_transferred',
+                        $responsibility,
+                        $originalStaff,
+                        $target,
+                        $transferredAt,
+                        'A reservation responsibility changed during transfer. No responsibilities were transferred.'
+                    );
+                }
+
+                $caseReplacementIds = $data['delinquency_replacements'] ?? [];
+                $casesToReassign = $preview['unresolved_delinquency_cases'];
+                $availableCaseIds = $casesToReassign
+                    ->pluck('case_id')
+                    ->map(fn ($caseId): string => (string) $caseId)
+                    ->all();
+                foreach (array_keys($caseReplacementIds) as $caseId) {
+                    if (! in_array((string) $caseId, $availableCaseIds, true)) {
+                        throw new \RuntimeException(
+                            'A delinquency case assignment was submitted for a case that is not currently assigned to this staff member.'
+                        );
+                    }
+                }
+
+                $caseRecipientIds = [];
+                foreach ($casesToReassign as $case) {
+                    $caseId = (int) $case->case_id;
+                    $submittedTarget = $caseReplacementIds[(string) $caseId]
+                        ?? $caseReplacementIds[$caseId]
+                        ?? null;
+                    if ($submittedTarget !== null && $submittedTarget !== '') {
+                        $targetId = (int) $submittedTarget;
+                    } else {
+                        $stallTargets = $case->reservation?->stallResponsibilities
+                            ->filter(fn (ReservationStall $row): bool =>
+                                (int) $row->responsible_staff_id === $previousStaffId
+                            )
+                            ->map(fn (ReservationStall $row): int => $this->replacementForStall(
+                                $lockedStalls->get((int) $row->stall_id),
+                                $blockReplacementIds,
+                                $replacementStaffId
+                            ))
+                            ->unique()
+                            ->values() ?? collect();
+                        if ($stallTargets->count() > 1) {
+                            throw new \RuntimeException(
+                                "Delinquency case {$case->code} spans multiple replacement assignments. Select one operational assignee for the case."
+                            );
+                        }
+                        $targetId = (int) ($stallTargets->first() ?? $replacementStaffId);
+                    }
+
+                    if (
+                        ! $lockedStaff->get($targetId)
+                        || $targetId === $previousStaffId
+                    ) {
+                        throw new \RuntimeException(
+                            "Delinquency case {$case->code} must be assigned to an eligible replacement staff member."
+                        );
+                    }
+
+                    $updated = DB::table('delinquency_cases')
+                        ->where('case_id', $caseId)
+                        ->where('case_status', '!=', 'Resolved')
+                        ->where(function ($query) use ($previousStaffId): void {
+                            $query->where('operational_staff_id', $previousStaffId)
+                                ->orWhereNull('operational_staff_id');
+                        })
+                        ->update(['operational_staff_id' => $targetId]);
+                    if ($updated !== 1) {
+                        throw new \RuntimeException(
+                            "Delinquency case {$case->code} changed during transfer. No responsibilities were transferred."
+                        );
+                    }
+
+                    $caseRecipientIds[$caseId] = $targetId;
+                    $target = $lockedStaff->get($targetId);
+                    $responsibilityTransfer->recordTransferAudit(
+                        $request,
+                        $administrator,
+                        'delinquency_operational_assignment_transferred',
                         sprintf(
-                            'Reservation #%d, stall #%d: responsible Market Staff changed from %s (ID #%d) to %s (ID #%d). Previous verification snapshot: %s. Live verification reset to Pending.',
-                            $responsibility->reservation_id,
-                            $responsibility->stall_id,
-                            $originalStaff->full_name,
-                            $previousStaffId,
-                            $replacementStaff->full_name,
-                            $replacementStaffId,
-                            $verificationSnapshot
+                            '%s operational Market Staff assignment changed from %s (ID #%d) to %s (ID #%d). Finalized reservation responsibility and case history were unchanged.',
+                            $case->code,
+                            $case->operationalStaff?->full_name ?? $originalStaff->full_name,
+                            $case->operational_staff_id ?? $previousStaffId,
+                            $target->full_name,
+                            $targetId
                         ),
-                        (int) $responsibility->reservation_id,
+                        $caseId,
                         $transferredAt
                     );
                 }
 
                 $summary = sprintf(
-                    '%d vendor(s), %d stall(s), and %d block(s) transferred; %d pending request stall responsibility(ies) and %d unfinalized reservation stall responsibility(ies) transferred.',
+                    '%d vendor(s), %d stall(s), and %d block(s) transferred; %d pending request stall responsibility(ies), %d unfinalized reservation stall responsibility(ies), and %d delinquency case(s) assigned.',
                     $vendorCount,
                     $stallCount,
                     $blockCount,
                     $requestResponsibilities->count(),
-                    $reservationResponsibilities->count()
+                    $reservationResponsibilities->count(),
+                    count($caseRecipientIds)
                 );
-                $this->recordTransferAudit(
+                $replacementSummary = 'Replacement Market Staff: '
+                    .$replacementStaffById
+                        ->map(fn (MarketStaff $candidate): string => "{$candidate->full_name} (ID #{$candidate->staff_id}).")
+                        ->implode(' Replacement Market Staff: ');
+                $responsibilityTransfer->recordTransferAudit(
                     $request,
                     $administrator,
                     'market_staff_responsibilities_transferred',
                     sprintf(
-                        'Responsibility transfer completed at %s. Outgoing Market Staff: %s (ID #%d). Replacement Market Staff: %s (ID #%d). %s',
+                        'Responsibility transfer completed at %s. Outgoing Market Staff: %s (ID #%d). %s %s',
                         $transferredAt->format('Y-m-d H:i:s'),
                         $originalStaff->full_name,
                         $previousStaffId,
-                        $replacementStaff->full_name,
-                        $replacementStaffId,
-                        $summary
+                        $summary,
+                        $replacementSummary
                     ),
                     $previousStaffId,
                     $transferredAt
                 );
 
                 $originalStaff->update(['status' => 'Inactive']);
+                $this->recordStatusAudit(
+                    $request,
+                    $originalStaff,
+                    'Active',
+                    'Inactive'
+                );
 
-                $assignmentNotifier->afterCommit([
-                    [
-                        'staff_id' => $previousStaffId,
-                        'notification' => new MarketStaffNotification(
-                            eventType: 'assignment.full_transfer.transferred_away',
-                            title: 'All responsibilities transferred',
-                            message: "You transferred all responsibilities to {$replacementStaff->full_name}. {$summary}",
-                            displayReference: 'Full responsibility transfer',
-                        ),
-                    ],
-                    [
-                        'staff_id' => $replacementStaffId,
+                $notifications = [[
+                    'staff_id' => $previousStaffId,
+                    'notification' => new MarketStaffNotification(
+                        eventType: 'assignment.full_transfer.transferred_away',
+                        title: 'All responsibilities transferred',
+                        message: "You transferred all responsibilities to {$replacementStaff->full_name}. {$summary}",
+                        displayReference: 'Full responsibility transfer',
+                    ),
+                ]];
+                foreach ($replacementStaffById as $targetId => $target) {
+                    $notifications[] = [
+                        'staff_id' => (int) $targetId,
                         'notification' => new MarketStaffNotification(
                             eventType: 'assignment.full_transfer.received',
                             title: 'All responsibilities received',
-                            message: "You received all responsibilities from {$originalStaff->full_name}. {$summary}",
+                            message: "You received responsibilities from {$originalStaff->full_name}. {$summary}",
                             displayReference: 'Full responsibility transfer',
                         ),
-                    ],
-                ]);
+                    ];
+                }
+                $assignmentNotifier->afterCommit($notifications);
 
                 return $summary;
             }, 3);
@@ -1657,24 +1956,46 @@ class MarketStaffController extends Controller
             ->with('success', $summary.' The previous staff member is now Inactive.');
     }
 
-    private function recordTransferAudit(
+    private function recordStatusAudit(
         Request $request,
-        Administrator $administrator,
-        string $action,
-        string $description,
-        int|string $affectedRecordId,
-        Carbon $createdAt
+        MarketStaff $staff,
+        string $previousStatus,
+        string $newStatus
     ): void {
+        $administrator = $request->attributes->get('administrator');
+        abort_unless($administrator instanceof Administrator, 403);
+
         AuditLog::query()->create([
             'actor_type' => 'admin',
             'actor_id' => $administrator->admin_id,
             'actor_name' => trim($administrator->first_name.' '.$administrator->last_name),
-            'action' => $action,
-            'module' => 'Market Staff Responsibility Transfer',
-            'description' => $description,
-            'affected_record_id' => (string) $affectedRecordId,
+            'action' => $newStatus === 'Active' ? 'staff_activated' : 'staff_deactivated',
+            'module' => 'Market Staff Management',
+            'description' => sprintf(
+                'Changed Market Staff %s (ID #%d) from %s to %s.',
+                $staff->full_name,
+                $staff->staff_id,
+                $previousStatus,
+                $newStatus
+            ),
+            'affected_record_id' => (string) $staff->staff_id,
             'ip_address' => $request->ip(),
-            'created_at' => $createdAt,
+            'created_at' => now(),
         ]);
+    }
+
+    /**
+     * Resolve the operational recipient from the stall's existing block relationship.
+     */
+    private function replacementForStall(
+        ?Stall $stall,
+        array $blockReplacementIds,
+        int $defaultReplacementId
+    ): int {
+        $blockNumber = $stall?->block_number;
+
+        return $blockNumber !== null
+            ? (int) ($blockReplacementIds[$blockNumber] ?? $defaultReplacementId)
+            : $defaultReplacementId;
     }
 }

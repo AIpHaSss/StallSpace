@@ -672,8 +672,29 @@ Route::prefix('admin')->name('admin.')->group(function () {
 
         /* ---------- Reports ---------- */
 
+        Route::get(
+            'reports/reservations-contracts/export',
+            [Admin\ReportController::class, 'exportReservationsContracts']
+        )->name('reports.reservations-contracts.export');
+
+        Route::get(
+            'reports/payments-delinquency/export',
+            [Admin\ReportController::class, 'exportPaymentsDelinquency']
+        )->name('reports.payments-delinquency.export');
+
+        Route::get(
+            'reports/operations-oversight/export',
+            [Admin\ReportController::class, 'exportOperationsOversight']
+        )->name('reports.operations-oversight.export');
+
         Route::get('reports', [Admin\ReportController::class, 'index'])
             ->name('reports.index');
+
+        Route::get('reports/markets-stalls/export', [Admin\ReportController::class, 'exportMarketsStalls'])
+            ->name('reports.markets-stalls.export');
+
+        Route::get('reports/vendors-documents/export', [Admin\ReportController::class, 'exportVendorsDocuments'])
+            ->name('reports.vendors-documents.export');
 
         Route::get('audit-reports/export', [Admin\AuditReportController::class, 'export'])
             ->name('audit-reports.export');

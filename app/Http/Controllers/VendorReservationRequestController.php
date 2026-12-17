@@ -64,6 +64,8 @@ class VendorReservationRequestController extends Controller
         $vendor = $this->authorizedVendor($request);
         $blockers = $this->submissionBlockers($vendor);
         $stalls = collect();
+        $committedStallIds = app(ReservationAvailability::class)
+            ->vendorCommittedStallIds((int) $vendor->vendor_id);
 
         if ($blockers === []) {
             $stalls = $this->availableStalls(
@@ -106,6 +108,7 @@ class VendorReservationRequestController extends Controller
             'blockers' => $blockers,
             'initialStalls' => $stalls,
             'stallCatalog' => $stallCatalog,
+            'committedStallIds' => $committedStallIds,
             'minimumDate' => now()->toDateString(),
         ]);
     }
@@ -294,15 +297,14 @@ class VendorReservationRequestController extends Controller
                 ]);
             }
 
-            $existingVendorStallCount = $availability->countOverlappingVendorStalls(
-                (int) $lockedVendor->vendor_id,
-                $data['start_date'],
-                $data['end_date']
+            $committedStallIds = $availability->vendorCommittedStallIds(
+                (int) $lockedVendor->vendor_id
             );
+            $proposedStallIds = array_unique(array_merge($committedStallIds, $stallIds));
 
-            if ($existingVendorStallCount + count($stallIds) > 2) {
+            if (count($proposedStallIds) > 2) {
                 throw ValidationException::withMessages([
-                    'stall_ids' => 'A vendor may reserve a maximum of two stalls during overlapping rental periods.',
+                    'stall_ids' => 'The maximum of two distinct stalls per vendor has been reached across reservation requests and active rentals.',
                 ]);
             }
 

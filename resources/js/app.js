@@ -1,9 +1,10 @@
 // StallSpace front-end behaviour (plain JS, no framework needed)
 import { getCompactPageItems } from './pagination-items.js';
-import { VendorStallSelector } from './vendor-stall-selector.js';
+import { bindVendorStallMap, VendorStallSelector } from './vendor-stall-selector.js';
 
 window.StallSpaceGetCompactPageItems = getCompactPageItems;
 window.StallSpaceVendorStallSelector = VendorStallSelector;
+window.StallSpaceBindVendorStallMap = bindVendorStallMap;
 
 document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('[data-portal-sidebar-width-toggle]').forEach((toggle) => {

@@ -3,9 +3,12 @@
 namespace Tests\Feature;
 
 use App\Models\MarketStaff;
+use App\Models\Reservation;
 use App\Notifications\MarketStaffNotification;
+use App\Services\RentalSummaryReviewService;
 use App\Support\MarketStaffAssignmentNotifier;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -117,6 +120,8 @@ class AssignmentTransferNotificationsTest extends TestCase
             $table->integer('vendor_id');
             $table->integer('staff_id')->nullable();
             $table->date('reservation_date')->nullable();
+            $table->date('start_date')->nullable();
+            $table->date('end_date')->nullable();
             $table->string('reservation_status', 30)->default('Pending');
             $table->string('contract_finalization_status', 60)->nullable();
             $table->decimal('total_amount', 10, 2)->default(0);
@@ -133,6 +138,9 @@ class AssignmentTransferNotificationsTest extends TestCase
             $table->text('staff_verification_remarks')->nullable();
             $table->date('start_date')->nullable();
             $table->date('end_date')->nullable();
+            $table->unsignedSmallInteger('rental_months')->nullable();
+            $table->decimal('monthly_rental_rate', 10, 2)->nullable();
+            $table->decimal('rental_amount', 10, 2)->nullable();
             $table->primary(['reservation_id', 'stall_id']);
         });
 
@@ -142,6 +150,9 @@ class AssignmentTransferNotificationsTest extends TestCase
             $table->string('request_source', 20)->default('vendor');
             $table->integer('vendor_id');
             $table->string('request_status', 20)->default('Pending');
+            $table->integer('reservation_id')->nullable();
+            $table->date('start_date')->nullable();
+            $table->date('end_date')->nullable();
         });
 
         Schema::create('reservation_request_stall', function (Blueprint $table): void {
@@ -159,6 +170,7 @@ class AssignmentTransferNotificationsTest extends TestCase
             $table->integer('processed_by_staff_id')->nullable();
             $table->string('official_receipt_no')->nullable();
             $table->decimal('amount', 10, 2)->default(0);
+            $table->string('payment_status', 30)->default('Recorded');
         });
 
         Schema::create('installment_schedule', function (Blueprint $table): void {
@@ -204,6 +216,65 @@ class AssignmentTransferNotificationsTest extends TestCase
             $table->timestamp('created_at')->nullable();
         });
 
+        Schema::create('vendor_approval_requests', function (Blueprint $table): void {
+            $table->bigIncrements('request_id');
+            $table->string('request_type', 20);
+            $table->integer('staff_id');
+            $table->integer('vendor_id')->nullable();
+            $table->string('status', 20)->default('Pending');
+        });
+
+        Schema::create('delinquency_cases', function (Blueprint $table): void {
+            $table->bigIncrements('case_id');
+            $table->integer('vendor_id');
+            $table->integer('reservation_id');
+            $table->unsignedInteger('installment_id')->nullable();
+            $table->string('case_status', 40)->default('Open');
+            $table->integer('assigned_admin_id')->nullable();
+            $table->integer('operational_staff_id')->nullable();
+            $table->decimal('current_outstanding_balance', 12, 2)->default(0);
+            $table->date('original_due_date')->nullable();
+            $table->date('grace_period_expires_on')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('rental_summary_review_cycles', function (Blueprint $table): void {
+            $table->bigIncrements('cycle_id');
+            $table->integer('reservation_id');
+            $table->unsignedInteger('cycle_number');
+            $table->string('status', 50)->default('Awaiting Staff Endorsements');
+            $table->integer('admin_id')->nullable();
+            $table->string('admin_name', 150)->nullable();
+            $table->text('admin_remarks')->nullable();
+            $table->timestamp('decided_at')->nullable();
+            $table->string('vendor_notification_status', 20)->default('Pending');
+            $table->timestamp('vendor_notification_attempted_at')->nullable();
+            $table->timestamp('vendor_notification_sent_at')->nullable();
+            $table->text('vendor_notification_error')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('rental_summary_staff_endorsements', function (Blueprint $table): void {
+            $table->bigIncrements('endorsement_id');
+            $table->unsignedBigInteger('cycle_id');
+            $table->integer('staff_id');
+            $table->string('staff_name', 150);
+            $table->unsignedInteger('version')->default(1);
+            $table->text('remarks');
+            $table->json('scope_snapshot');
+            $table->timestamp('submitted_at');
+            $table->timestamps();
+        });
+
+        Schema::create('rental_summary_endorsement_stalls', function (Blueprint $table): void {
+            $table->bigIncrements('id');
+            $table->unsignedBigInteger('endorsement_id');
+            $table->integer('stall_id');
+            $table->string('stall_number', 20);
+            $table->string('map_id', 100)->nullable();
+            $table->timestamps();
+        });
+
         $migration = require database_path('migrations/2026_12_08_160700_create_notifications_table.php');
         $migration->up();
 
@@ -217,6 +288,11 @@ class AssignmentTransferNotificationsTest extends TestCase
     protected function tearDown(): void
     {
         Schema::dropIfExists('notifications');
+        Schema::dropIfExists('rental_summary_endorsement_stalls');
+        Schema::dropIfExists('rental_summary_staff_endorsements');
+        Schema::dropIfExists('rental_summary_review_cycles');
+        Schema::dropIfExists('delinquency_cases');
+        Schema::dropIfExists('vendor_approval_requests');
         Schema::dropIfExists('audit_logs');
         Schema::dropIfExists('additional_rental_charge_payments');
         Schema::dropIfExists('additional_rental_charges');
@@ -236,6 +312,107 @@ class AssignmentTransferNotificationsTest extends TestCase
         Schema::dropIfExists('administrator');
 
         parent::tearDown();
+    }
+
+    public function test_staff_details_render_one_transfer_section_with_isolated_mode_forms(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $replacement = $this->createStaff('Replacement');
+        $this->createBlock($previous->staff_id, 1);
+
+        $response = $this->adminSession()
+            ->get(route('admin.market-staff.show', $previous))
+            ->assertOk()
+            ->assertSeeText('Transfer Responsibilities')
+            ->assertSeeText('Option A: Transfer All Responsibilities and Deactivate')
+            ->assertSeeText('Option B: Transfer Selected Blocks')
+            ->assertSeeText('deactivated only after the transfer succeeds')
+            ->assertSeeText('Both the outgoing and destination staff accounts remain Active');
+
+        $html = (string) $response->getContent();
+        $this->assertSame(1, preg_match_all('/<section\b[^>]*data-responsibility-transfer/', $html));
+        $this->assertSame(1, preg_match(
+            '/<form\b(?=[^>]*data-transfer-form="full")[^>]*>.*?<\/form>/s',
+            $html,
+            $fullFormMatch
+        ));
+        $this->assertSame(1, preg_match(
+            '/<form\b(?=[^>]*data-transfer-form="selected")[^>]*>.*?<\/form>/s',
+            $html,
+            $selectedFormMatch
+        ));
+
+        $fullForm = $fullFormMatch[0];
+        $selectedForm = $selectedFormMatch[0];
+
+        $this->assertStringContainsString(
+            'action="'.route('admin.market-staff.transfer-responsibilities', $previous).'"',
+            $fullForm
+        );
+        $this->assertStringContainsString(
+            'action="'.route('admin.market-staff.transfer-selected-blocks', $previous).'"',
+            $selectedForm
+        );
+        $this->assertStringContainsString('name="block_replacements[1]"', $fullForm);
+        $this->assertStringNotContainsString('name="selected_blocks[]"', $fullForm);
+        $this->assertStringContainsString('name="selected_blocks[]"', $selectedForm);
+        $this->assertStringNotContainsString('name="block_replacements[1]"', $selectedForm);
+        $this->assertStringNotContainsString('name="delinquency_replacements[', $selectedForm);
+        $this->assertStringContainsString('name="transfer_scope" value="full"', $fullForm);
+        $this->assertStringContainsString('name="transfer_scope" value="selected"', $selectedForm);
+        $this->assertStringContainsString('data-confirm-message=', $fullForm);
+        $this->assertStringContainsString('data-confirm-message=', $selectedForm);
+        $this->assertSame(2, substr_count($html, 'window.confirm('));
+        $this->assertMatchesRegularExpression('/<select id="transfer_scope"[^>]*disabled>/s', $html);
+
+        $this->assertSame(1, preg_match(
+            '/<div\b(?=[^>]*data-transfer-mode-panel="full")[^>]*>/',
+            $html,
+            $defaultFullPanelMatch
+        ));
+        $this->assertSame(1, preg_match(
+            '/<div\b(?=[^>]*data-transfer-mode-panel="selected")[^>]*>/',
+            $html,
+            $defaultSelectedPanelMatch
+        ));
+        $this->assertStringNotContainsString('hidden', $defaultFullPanelMatch[0]);
+        $this->assertStringContainsString('hidden', $defaultSelectedPanelMatch[0]);
+
+        $selectedModeResponse = $this->withSession([
+            'admin_id' => 1,
+            '_old_input' => [
+                'transfer_scope' => 'selected',
+                'replacement_staff_id' => $replacement->staff_id,
+                'selected_blocks' => ['1'],
+            ],
+        ])->get(route('admin.market-staff.show', $previous))->assertOk();
+        $selectedModeHtml = (string) $selectedModeResponse->getContent();
+        $this->assertSame(1, preg_match(
+            '/<form\b(?=[^>]*data-transfer-form="full")[^>]*>.*?<\/form>/s',
+            $selectedModeHtml,
+            $selectedModeFullFormMatch
+        ));
+
+        $this->assertSame(1, preg_match(
+            '/<div\b(?=[^>]*data-transfer-mode-panel="full")[^>]*>/',
+            $selectedModeHtml,
+            $fullPanelMatch
+        ));
+        $this->assertSame(1, preg_match(
+            '/<div\b(?=[^>]*data-transfer-mode-panel="selected")[^>]*>/',
+            $selectedModeHtml,
+            $selectedPanelMatch
+        ));
+        $this->assertStringContainsString('hidden', $fullPanelMatch[0]);
+        $this->assertStringNotContainsString('hidden', $selectedPanelMatch[0]);
+        $this->assertDoesNotMatchRegularExpression(
+            '/<option value="'.$replacement->staff_id.'"\s+selected>/',
+            $selectedModeFullFormMatch[0]
+        );
+        $this->assertMatchesRegularExpression(
+            '/<option value="'.$replacement->staff_id.'"\s+selected>/',
+            $selectedModeHtml
+        );
     }
 
     public function test_full_transfer_sends_one_aggregated_notification_to_each_staff_member(): void
@@ -430,8 +607,8 @@ class AssignmentTransferNotificationsTest extends TestCase
         $this->adminSession()
             ->get(route('admin.market-staff.show', $previous))
             ->assertOk()
-            ->assertSeeText('1 pending request-stall assignment(s)')
-            ->assertSeeText('1 unfinalized reservation-stall assignment(s)');
+            ->assertSeeText('1 pending reservation-request stall responsibility(ies)')
+            ->assertSeeText('1 unfinalized reservation-stall responsibility(ies)');
 
         $this->adminSession()
             ->patch(route('admin.market-staff.transfer-responsibilities', $previous), [
@@ -509,20 +686,23 @@ class AssignmentTransferNotificationsTest extends TestCase
             ->sole();
         $this->assertSame('admin', $verificationAudit->actor_type);
         $this->assertSame(1, (int) $verificationAudit->actor_id);
+        $this->assertSame('Test Administrator', $verificationAudit->actor_name);
+        $this->assertSame('Market Staff Responsibility Transfer', $verificationAudit->module);
         $this->assertStringContainsString('Previous verification remarks.', $verificationAudit->description);
         $this->assertStringContainsString('2026-12-01T02:15:00.000000Z', $verificationAudit->description);
         $this->assertNotNull($verificationAudit->created_at);
 
-        $this->assertDatabaseHas('audit_logs', [
-            'action' => 'reservation_request_stall_responsibility_transferred',
-            'affected_record_id' => (string) $pendingRequestId,
-        ]);
+        $requestAudit = DB::table('audit_logs')
+            ->where('action', 'reservation_request_stall_responsibility_transferred')
+            ->where('affected_record_id', (string) $pendingRequestId)
+            ->sole();
+        $this->assertSame('admin', $requestAudit->actor_type);
+        $this->assertSame(1, (int) $requestAudit->actor_id);
+        $this->assertSame('Test Administrator', $requestAudit->actor_name);
+        $this->assertSame('Market Staff Responsibility Transfer', $requestAudit->module);
         $this->assertStringContainsString(
             'Original request coordinator remains Market Staff ID #'.$previous->staff_id,
-            DB::table('audit_logs')
-                ->where('action', 'reservation_request_stall_responsibility_transferred')
-                ->where('affected_record_id', (string) $pendingRequestId)
-                ->value('description')
+            $requestAudit->description
         );
 
         $this->assertDatabaseHas('payment', [
@@ -553,6 +733,308 @@ class AssignmentTransferNotificationsTest extends TestCase
             'official_receipt_no' => 'OR-ADDITIONAL-001',
             'amount' => 100,
         ]);
+    }
+
+    public function test_full_transfer_distributes_blocks_reservations_and_delinquency_cases_to_selected_replacements(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $firstReplacement = $this->createStaff('First');
+        $secondReplacement = $this->createStaff('Second');
+        $this->createBlock($previous->staff_id, 1);
+        $this->createBlock($previous->staff_id, 2);
+
+        $firstVendorId = $this->createVendor($previous->staff_id, 'First Vendor');
+        $secondVendorId = $this->createVendor($previous->staff_id, 'Second Vendor');
+        $firstStallId = $this->createStall(
+            $previous->staff_id,
+            'MULTI-01',
+            'GF-BLOCK-01-STALL-01'
+        );
+        $secondStallId = $this->createStall(
+            $previous->staff_id,
+            'MULTI-02',
+            'GF-BLOCK-02-STALL-02'
+        );
+        $firstReservationId = DB::table('reservation')->insertGetId([
+            'vendor_id' => $firstVendorId,
+            'staff_id' => $previous->staff_id,
+            'reservation_status' => 'Confirmed',
+            'contract_finalization_status' => 'Awaiting Office Finalization',
+        ]);
+        $secondReservationId = DB::table('reservation')->insertGetId([
+            'vendor_id' => $secondVendorId,
+            'staff_id' => $previous->staff_id,
+            'reservation_status' => 'Confirmed',
+            'contract_finalization_status' => 'Awaiting Office Finalization',
+        ]);
+        DB::table('reservation_stall')->insert([
+            [
+                'reservation_id' => $firstReservationId,
+                'stall_id' => $firstStallId,
+                'responsible_staff_id' => $previous->staff_id,
+            ],
+            [
+                'reservation_id' => $secondReservationId,
+                'stall_id' => $secondStallId,
+                'responsible_staff_id' => $previous->staff_id,
+            ],
+        ]);
+        DB::table('delinquency_cases')->insert([
+            [
+                'case_id' => 101,
+                'vendor_id' => $firstVendorId,
+                'reservation_id' => $firstReservationId,
+                'assigned_admin_id' => 1,
+                'case_status' => 'Open',
+                'current_outstanding_balance' => 250,
+                'original_due_date' => '2026-12-01',
+                'grace_period_expires_on' => '2026-12-08',
+            ],
+            [
+                'case_id' => 102,
+                'vendor_id' => $secondVendorId,
+                'reservation_id' => $secondReservationId,
+                'assigned_admin_id' => 1,
+                'case_status' => 'Open',
+                'current_outstanding_balance' => 500,
+                'original_due_date' => '2026-12-01',
+                'grace_period_expires_on' => '2026-12-08',
+            ],
+            [
+                'case_id' => 103,
+                'vendor_id' => $secondVendorId,
+                'reservation_id' => 999,
+                'assigned_admin_id' => 1,
+                'case_status' => 'Open',
+                'current_outstanding_balance' => 100,
+                'original_due_date' => '2026-12-01',
+                'grace_period_expires_on' => '2026-12-08',
+            ],
+        ]);
+
+        $this->adminSession()
+            ->patch(route('admin.market-staff.transfer-responsibilities', $previous), [
+                'replacement_staff_id' => $firstReplacement->staff_id,
+                'block_replacements' => [
+                    1 => $firstReplacement->staff_id,
+                    2 => $secondReplacement->staff_id,
+                ],
+            ])
+            ->assertSessionHas('success');
+
+        foreach ([
+            [$firstStallId, $firstVendorId, $firstReservationId, 101, $firstReplacement->staff_id],
+            [$secondStallId, $secondVendorId, $secondReservationId, 102, $secondReplacement->staff_id],
+        ] as [$stallId, $vendorId, $reservationId, $caseId, $replacementId]) {
+            $this->assertDatabaseHas('stall', [
+                'stall_id' => $stallId,
+                'staff_id' => $replacementId,
+            ]);
+            $this->assertDatabaseHas('vendor', [
+                'vendor_id' => $vendorId,
+                'staff_id' => $replacementId,
+            ]);
+            $this->assertDatabaseHas('reservation_stall', [
+                'reservation_id' => $reservationId,
+                'stall_id' => $stallId,
+                'responsible_staff_id' => $replacementId,
+            ]);
+            $this->assertDatabaseHas('delinquency_cases', [
+                'case_id' => $caseId,
+                'operational_staff_id' => $replacementId,
+                'assigned_admin_id' => 1,
+            ]);
+        }
+
+        $this->assertDatabaseHas('market_staff_blocks', [
+            'block_number' => 1,
+            'staff_id' => $firstReplacement->staff_id,
+        ]);
+        $this->assertDatabaseHas('market_staff_blocks', [
+            'block_number' => 2,
+            'staff_id' => $secondReplacement->staff_id,
+        ]);
+
+        $this->withSession(['market_staff_id' => $secondReplacement->staff_id])
+            ->get(route('market-staff.delinquency-cases.index'))
+            ->assertOk()
+            ->assertViewHas('cases', fn ($cases): bool => $cases->total() === 1);
+
+        $this->adminSession()
+            ->get(route('admin.delinquency-cases.index'))
+            ->assertOk()
+            ->assertViewHas('cases', fn ($cases): bool => $cases->total() === 3);
+    }
+
+    public function test_transferred_rental_summary_requires_a_new_endorsement_without_rewriting_history(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $replacement = $this->createStaff('Replacement');
+        $vendorId = $this->createVendor($previous->staff_id, 'Vendor');
+        $stallId = $this->createStall(
+            $previous->staff_id,
+            'REVIEW-01',
+            'GF-BLOCK-01-STALL-01'
+        );
+        $reservationId = DB::table('reservation')->insertGetId([
+            'vendor_id' => $vendorId,
+            'staff_id' => $previous->staff_id,
+            'reservation_status' => 'Confirmed',
+            'contract_finalization_status' => 'Awaiting Office Finalization',
+            'total_amount' => 1000,
+        ]);
+        DB::table('reservation_stall')->insert([
+            'reservation_id' => $reservationId,
+            'stall_id' => $stallId,
+            'responsible_staff_id' => $previous->staff_id,
+        ]);
+        $cycleId = DB::table('rental_summary_review_cycles')->insertGetId([
+            'reservation_id' => $reservationId,
+            'cycle_number' => 1,
+            'status' => 'Awaiting Staff Endorsements',
+        ]);
+        $endorsementId = DB::table('rental_summary_staff_endorsements')->insertGetId([
+            'cycle_id' => $cycleId,
+            'staff_id' => $previous->staff_id,
+            'staff_name' => $previous->full_name,
+            'version' => 1,
+            'remarks' => 'Historical endorsement by outgoing staff.',
+            'scope_snapshot' => json_encode(['historical' => true], JSON_THROW_ON_ERROR),
+            'submitted_at' => now(),
+        ]);
+        DB::table('rental_summary_endorsement_stalls')->insert([
+            'endorsement_id' => $endorsementId,
+            'stall_id' => $stallId,
+            'stall_number' => 'REVIEW-01',
+            'map_id' => 'GF-BLOCK-01-STALL-01',
+        ]);
+
+        $this->adminSession()
+            ->patch(route('admin.market-staff.transfer-responsibilities', $previous), [
+                'replacement_staff_id' => $replacement->staff_id,
+            ])
+            ->assertSessionHas('success');
+
+        $reviewService = $this->app->make(RentalSummaryReviewService::class);
+        $reservation = Reservation::query()->findOrFail($reservationId);
+        $pendingState = $reviewService->state($reservation, $replacement->staff_id);
+
+        $this->assertTrue($pendingState['can_endorse']);
+        $this->assertSame('Outstanding', $pendingState['own_status']);
+        $this->assertDatabaseHas('rental_summary_staff_endorsements', [
+            'endorsement_id' => $endorsementId,
+            'staff_id' => $previous->staff_id,
+            'staff_name' => $previous->full_name,
+            'remarks' => 'Historical endorsement by outgoing staff.',
+            'scope_snapshot' => json_encode(['historical' => true], JSON_THROW_ON_ERROR),
+        ]);
+
+        $reviewService->endorse(
+            Request::create('/rental-summary', 'POST'),
+            $reservation,
+            $replacement->fresh(),
+            'Replacement reviewed the transferred stall.'
+        );
+
+        $this->assertDatabaseHas('rental_summary_staff_endorsements', [
+            'cycle_id' => $cycleId,
+            'staff_id' => $replacement->staff_id,
+            'remarks' => 'Replacement reviewed the transferred stall.',
+        ]);
+        $completedState = $reviewService->state($reservation->fresh(), $replacement->staff_id);
+        $this->assertSame('Submitted', $completedState['own_status']);
+        $this->assertFalse($completedState['can_endorse']);
+    }
+
+    public function test_pending_vendor_approval_requests_block_full_transfer_without_changing_submitter_attribution(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $replacement = $this->createStaff('Replacement');
+        $vendorId = $this->createVendor($previous->staff_id, 'Vendor');
+        $requestId = DB::table('vendor_approval_requests')->insertGetId([
+            'request_type' => 'registration',
+            'staff_id' => $previous->staff_id,
+            'vendor_id' => $vendorId,
+            'status' => 'Pending',
+        ]);
+
+        $this->adminSession()
+            ->patch(route('admin.market-staff.transfer-responsibilities', $previous), [
+                'replacement_staff_id' => $replacement->staff_id,
+            ])
+            ->assertSessionHas('error', fn (string $message): bool => str_contains($message, 'pending vendor approval requests')
+            );
+
+        $this->assertSame('Active', $previous->fresh()->status);
+        $this->assertDatabaseHas('vendor', [
+            'vendor_id' => $vendorId,
+            'staff_id' => $previous->staff_id,
+        ]);
+        $this->assertDatabaseHas('vendor_approval_requests', [
+            'request_id' => $requestId,
+            'staff_id' => $previous->staff_id,
+            'status' => 'Pending',
+        ]);
+        $this->assertSame(0, DB::table('audit_logs')->count());
+    }
+
+    public function test_full_transfer_rejects_an_outgoing_staff_member_as_a_block_replacement(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $replacement = $this->createStaff('Replacement');
+        $this->createBlock($previous->staff_id, 1);
+
+        $this->adminSession()
+            ->patch(route('admin.market-staff.transfer-responsibilities', $previous), [
+                'replacement_staff_id' => $replacement->staff_id,
+                'block_replacements' => [1 => $previous->staff_id],
+            ])
+            ->assertSessionHas('error');
+
+        $this->assertSame('Active', $previous->fresh()->status);
+        $this->assertDatabaseHas('market_staff_blocks', [
+            'block_number' => 1,
+            'staff_id' => $previous->staff_id,
+        ]);
+        $this->assertSame(0, DB::table('audit_logs')->count());
+    }
+
+    public function test_unauthorized_user_cannot_execute_a_full_responsibility_transfer(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $replacement = $this->createStaff('Replacement');
+        $vendorId = $this->createVendor($previous->staff_id, 'Vendor');
+
+        $this->patch(route('admin.market-staff.transfer-responsibilities', $previous), [
+            'replacement_staff_id' => $replacement->staff_id,
+        ])->assertRedirect();
+
+        $this->assertSame('Active', $previous->fresh()->status);
+        $this->assertDatabaseHas('vendor', [
+            'vendor_id' => $vendorId,
+            'staff_id' => $previous->staff_id,
+        ]);
+        $this->assertSame(0, DB::table('audit_logs')->count());
+    }
+
+    public function test_unauthorized_user_cannot_execute_a_selected_block_transfer(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $replacement = $this->createStaff('Replacement');
+        $this->createBlock($previous->staff_id, 1);
+
+        $this->patch(route('admin.market-staff.transfer-selected-blocks', $previous), [
+            'replacement_staff_id' => $replacement->staff_id,
+            'selected_blocks' => [1],
+        ])->assertRedirect();
+
+        $this->assertDatabaseHas('market_staff_blocks', [
+            'staff_id' => $previous->staff_id,
+            'block_number' => 1,
+        ]);
+        $this->assertSame('Active', $previous->fresh()->status);
+        $this->assertSame('Active', $replacement->fresh()->status);
+        $this->assertSame(0, DB::table('audit_logs')->count());
     }
 
     public function test_missing_or_inactive_replacement_keeps_outgoing_staff_active(): void
@@ -742,6 +1224,16 @@ class AssignmentTransferNotificationsTest extends TestCase
             'staff_verified_at' => '2026-12-01 10:15:00',
             'staff_verification_remarks' => 'Old verification must remain in audit history.',
         ]);
+        DB::table('delinquency_cases')->insert([
+            'case_id' => 1,
+            'vendor_id' => $vendorId,
+            'reservation_id' => $reservationId,
+            'assigned_admin_id' => 1,
+            'case_status' => 'Open',
+            'current_outstanding_balance' => 800,
+            'original_due_date' => '2026-12-01',
+            'grace_period_expires_on' => '2026-12-08',
+        ]);
         DB::table('payment')->insert([
             'reservation_id' => $reservationId,
             'staff_id' => $previous->staff_id,
@@ -750,16 +1242,22 @@ class AssignmentTransferNotificationsTest extends TestCase
             'official_receipt_no' => 'OR-SELECTED-001',
             'amount' => 1250,
         ]);
-        DB::table('installment_schedule')->insert([
+        $scheduleId = DB::table('installment_schedule')->insertGetId([
             'reservation_id' => $reservationId,
             'total_amount' => 12000,
         ]);
-        DB::table('installment_schedule_items')->insert([
-            'schedule_id' => 1,
+        $installmentId = DB::table('installment_schedule_items')->insertGetId([
+            'schedule_id' => $scheduleId,
             'amount_due' => 1000,
             'amount_paid' => 250,
             'installment_status' => 'Partial',
         ]);
+        DB::table('delinquency_cases')
+            ->where('case_id', 1)
+            ->update([
+                'installment_id' => $installmentId,
+                'operational_staff_id' => $previous->staff_id,
+            ]);
         $additionalChargeId = DB::table('additional_rental_charges')->insertGetId([
             'reservation_id' => $reservationId,
             'stall_id' => $stallId,
@@ -811,6 +1309,14 @@ class AssignmentTransferNotificationsTest extends TestCase
             'stall_id' => $stallId,
             'responsible_staff_id' => $replacement->staff_id,
         ]);
+        $requestAudit = DB::table('audit_logs')
+            ->where('action', 'reservation_request_stall_responsibility_transferred')
+            ->where('affected_record_id', (string) $requestId)
+            ->sole();
+        $this->assertSame('admin', $requestAudit->actor_type);
+        $this->assertSame(1, (int) $requestAudit->actor_id);
+        $this->assertSame('Test Administrator', $requestAudit->actor_name);
+        $this->assertSame('Market Staff Responsibility Transfer', $requestAudit->module);
         $this->assertDatabaseHas('reservation_stall', [
             'reservation_id' => $reservationId,
             'stall_id' => $stallId,
@@ -821,18 +1327,28 @@ class AssignmentTransferNotificationsTest extends TestCase
             'staff_verified_at' => null,
             'staff_verification_remarks' => null,
         ]);
+        $this->assertDatabaseHas('delinquency_cases', [
+            'case_id' => 1,
+            'operational_staff_id' => $replacement->staff_id,
+            'assigned_admin_id' => 1,
+        ]);
         $this->assertDatabaseHas('reservation_stall', [
             'reservation_id' => $finalizedReservationId,
             'stall_id' => $stallId,
             'responsible_staff_id' => $previous->staff_id,
             'staff_verification_status' => 'Verified',
         ]);
+        $verificationAudit = DB::table('audit_logs')
+            ->where('action', 'reservation_stall_responsibility_transferred')
+            ->where('affected_record_id', (string) $reservationId)
+            ->sole();
+        $this->assertSame('admin', $verificationAudit->actor_type);
+        $this->assertSame(1, (int) $verificationAudit->actor_id);
+        $this->assertSame('Test Administrator', $verificationAudit->actor_name);
+        $this->assertSame('Market Staff Responsibility Transfer', $verificationAudit->module);
         $this->assertStringContainsString(
             'Old verification must remain in audit history.',
-            DB::table('audit_logs')
-                ->where('action', 'reservation_stall_responsibility_transferred')
-                ->where('affected_record_id', (string) $reservationId)
-                ->value('description')
+            $verificationAudit->description
         );
         $this->assertDatabaseHas('payment', [
             'reservation_id' => $reservationId,
@@ -868,6 +1384,243 @@ class AssignmentTransferNotificationsTest extends TestCase
         ]);
         $this->assertSame('Active', $previous->fresh()->status);
         $this->assertSame('Active', $replacement->fresh()->status);
+    }
+
+    public function test_selected_block_transfer_leaves_unrelated_delinquency_cases_unchanged(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $replacement = $this->createStaff('Replacement');
+        $vendorId = $this->createVendor($previous->staff_id, 'Unrelated Case Vendor');
+        $this->createBlock($previous->staff_id, 1);
+        $this->createBlock($previous->staff_id, 2);
+        $selectedStallId = $this->createStall(
+            $previous->staff_id,
+            'SELECTED-01',
+            'GF-BLOCK-01-STALL-01'
+        );
+        $unselectedStallId = $this->createStall(
+            $previous->staff_id,
+            'UNSELECTED-02',
+            'GF-BLOCK-02-STALL-02'
+        );
+        $reservationId = DB::table('reservation')->insertGetId([
+            'vendor_id' => $vendorId,
+            'staff_id' => $previous->staff_id,
+            'reservation_status' => 'Confirmed',
+            'contract_finalization_status' => 'Awaiting Office Finalization',
+        ]);
+        DB::table('reservation_stall')->insert([
+            'reservation_id' => $reservationId,
+            'stall_id' => $unselectedStallId,
+            'responsible_staff_id' => $previous->staff_id,
+        ]);
+        $scheduleId = DB::table('installment_schedule')->insertGetId([
+            'reservation_id' => $reservationId,
+            'total_amount' => 1200,
+        ]);
+        $installmentId = DB::table('installment_schedule_items')->insertGetId([
+            'schedule_id' => $scheduleId,
+            'amount_due' => 1200,
+            'amount_paid' => 0,
+        ]);
+        $caseId = DB::table('delinquency_cases')->insertGetId([
+            'vendor_id' => $vendorId,
+            'reservation_id' => $reservationId,
+            'installment_id' => $installmentId,
+            'operational_staff_id' => $previous->staff_id,
+            'case_status' => 'Open',
+            'current_outstanding_balance' => 1200,
+            'original_due_date' => '2026-12-01',
+            'grace_period_expires_on' => '2026-12-08',
+        ]);
+
+        $this->adminSession()
+            ->patch(route('admin.market-staff.transfer-selected-blocks', $previous), [
+                'replacement_staff_id' => $replacement->staff_id,
+                'selected_blocks' => [1],
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('market_staff_blocks', [
+            'block_number' => 1,
+            'staff_id' => $replacement->staff_id,
+        ]);
+        $this->assertDatabaseHas('stall', [
+            'stall_id' => $selectedStallId,
+            'staff_id' => $replacement->staff_id,
+        ]);
+        $this->assertDatabaseHas('stall', [
+            'stall_id' => $unselectedStallId,
+            'staff_id' => $previous->staff_id,
+        ]);
+        $this->assertDatabaseHas('delinquency_cases', [
+            'case_id' => $caseId,
+            'operational_staff_id' => $previous->staff_id,
+        ]);
+        $this->assertDatabaseMissing('audit_logs', [
+            'action' => 'delinquency_operational_assignment_transferred',
+            'affected_record_id' => (string) $caseId,
+        ]);
+    }
+
+    public function test_selected_block_transfer_rejects_a_delinquency_case_spanning_selected_and_unselected_blocks(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $replacement = $this->createStaff('Replacement');
+        $vendorId = $this->createVendor($previous->staff_id, 'Cross-Scope Vendor');
+        $this->createBlock($previous->staff_id, 1);
+        $this->createBlock($previous->staff_id, 2);
+        $selectedStallId = $this->createStall(
+            $previous->staff_id,
+            'CROSS-01',
+            'GF-BLOCK-01-STALL-01'
+        );
+        $unselectedStallId = $this->createStall(
+            $previous->staff_id,
+            'CROSS-02',
+            'GF-BLOCK-02-STALL-02'
+        );
+        $reservationId = DB::table('reservation')->insertGetId([
+            'vendor_id' => $vendorId,
+            'staff_id' => $previous->staff_id,
+            'reservation_status' => 'Confirmed',
+            'contract_finalization_status' => Reservation::CONTRACT_FINALIZED,
+        ]);
+        DB::table('reservation_stall')->insert([
+            [
+                'reservation_id' => $reservationId,
+                'stall_id' => $selectedStallId,
+                'responsible_staff_id' => $previous->staff_id,
+                'staff_verification_status' => 'Verified',
+                'staff_verified_by_id' => $previous->staff_id,
+            ],
+            [
+                'reservation_id' => $reservationId,
+                'stall_id' => $unselectedStallId,
+                'responsible_staff_id' => $previous->staff_id,
+                'staff_verification_status' => 'Verified',
+                'staff_verified_by_id' => $previous->staff_id,
+            ],
+        ]);
+        $scheduleId = DB::table('installment_schedule')->insertGetId([
+            'reservation_id' => $reservationId,
+            'total_amount' => 1200,
+        ]);
+        $installmentId = DB::table('installment_schedule_items')->insertGetId([
+            'schedule_id' => $scheduleId,
+            'amount_due' => 1200,
+            'amount_paid' => 0,
+        ]);
+        $caseId = DB::table('delinquency_cases')->insertGetId([
+            'vendor_id' => $vendorId,
+            'reservation_id' => $reservationId,
+            'installment_id' => $installmentId,
+            'operational_staff_id' => $previous->staff_id,
+            'case_status' => 'Open',
+            'current_outstanding_balance' => 1200,
+            'original_due_date' => '2026-12-01',
+            'grace_period_expires_on' => '2026-12-08',
+        ]);
+
+        $this->adminSession()
+            ->patch(route('admin.market-staff.transfer-selected-blocks', $previous), [
+                'replacement_staff_id' => $replacement->staff_id,
+                'selected_blocks' => [1],
+            ])
+            ->assertSessionHas(
+                'error',
+                fn (string $message): bool => str_contains(
+                    $message,
+                    'spans selected and unselected reservation-stall responsibilities'
+                )
+            );
+
+        $this->assertDatabaseHas('market_staff_blocks', [
+            'block_number' => 1,
+            'staff_id' => $previous->staff_id,
+        ]);
+        $this->assertDatabaseHas('stall', [
+            'stall_id' => $selectedStallId,
+            'staff_id' => $previous->staff_id,
+        ]);
+        $this->assertDatabaseHas('reservation_stall', [
+            'reservation_id' => $reservationId,
+            'stall_id' => $selectedStallId,
+            'responsible_staff_id' => $previous->staff_id,
+            'staff_verification_status' => 'Verified',
+            'staff_verified_by_id' => $previous->staff_id,
+        ]);
+        $this->assertDatabaseHas('delinquency_cases', [
+            'case_id' => $caseId,
+            'operational_staff_id' => $previous->staff_id,
+        ]);
+        $this->assertSame(0, DB::table('audit_logs')->count());
+        $this->assertSame(0, DB::table('notifications')->count());
+        $this->assertSame('Active', $previous->fresh()->status);
+        $this->assertSame('Active', $replacement->fresh()->status);
+    }
+
+    public function test_selected_block_transfer_leaves_legacy_unassigned_delinquency_cases_unchanged(): void
+    {
+        $previous = $this->createStaff('Previous');
+        $replacement = $this->createStaff('Replacement');
+        $vendorId = $this->createVendor($previous->staff_id, 'Legacy Case Vendor');
+        $this->createBlock($previous->staff_id, 1);
+        $stallId = $this->createStall(
+            $previous->staff_id,
+            'LEGACY-01',
+            'GF-BLOCK-01-STALL-01'
+        );
+        $reservationId = DB::table('reservation')->insertGetId([
+            'vendor_id' => $vendorId,
+            'staff_id' => $previous->staff_id,
+            'reservation_status' => 'Confirmed',
+            'contract_finalization_status' => 'Awaiting Office Finalization',
+        ]);
+        DB::table('reservation_stall')->insert([
+            'reservation_id' => $reservationId,
+            'stall_id' => $stallId,
+            'responsible_staff_id' => $previous->staff_id,
+        ]);
+        $scheduleId = DB::table('installment_schedule')->insertGetId([
+            'reservation_id' => $reservationId,
+            'total_amount' => 1200,
+        ]);
+        $installmentId = DB::table('installment_schedule_items')->insertGetId([
+            'schedule_id' => $scheduleId,
+            'amount_due' => 1200,
+            'amount_paid' => 0,
+        ]);
+        $caseId = DB::table('delinquency_cases')->insertGetId([
+            'vendor_id' => $vendorId,
+            'reservation_id' => $reservationId,
+            'installment_id' => $installmentId,
+            'operational_staff_id' => null,
+            'case_status' => 'Open',
+            'current_outstanding_balance' => 1200,
+            'original_due_date' => '2026-12-01',
+            'grace_period_expires_on' => '2026-12-08',
+        ]);
+
+        $this->adminSession()
+            ->patch(route('admin.market-staff.transfer-selected-blocks', $previous), [
+                'replacement_staff_id' => $replacement->staff_id,
+                'selected_blocks' => [1],
+            ])
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('stall', [
+            'stall_id' => $stallId,
+            'staff_id' => $replacement->staff_id,
+        ]);
+        $this->assertDatabaseHas('delinquency_cases', [
+            'case_id' => $caseId,
+            'operational_staff_id' => null,
+        ]);
+        $this->assertDatabaseMissing('audit_logs', [
+            'action' => 'delinquency_operational_assignment_transferred',
+            'affected_record_id' => (string) $caseId,
+        ]);
     }
 
     public function test_selected_block_transfer_rolls_back_all_changes_when_a_late_responsibility_update_fails(): void
@@ -1498,6 +2251,7 @@ class AssignmentTransferNotificationsTest extends TestCase
             DB::table('reservation_stall')->insert([
                 'reservation_id' => $reservationId,
                 'stall_id' => $stallId,
+                'responsible_staff_id' => $staffId,
             ]);
         }
     }

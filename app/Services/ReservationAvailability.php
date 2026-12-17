@@ -196,6 +196,65 @@ class ReservationAvailability
             ->count('stall_id');
     }
 
+    public function vendorCommittedStallIds(int $vendorId): array
+    {
+        $today = now()->toDateString();
+        $reservationStalls = DB::table('reservation_stall')
+            ->join(
+                'reservation',
+                'reservation_stall.reservation_id',
+                '=',
+                'reservation.reservation_id'
+            )
+            ->where('reservation.vendor_id', $vendorId)
+            ->where(function (Builder $query): void {
+                $query->whereIn('reservation.reservation_status', ['Pending', 'Confirmed'])
+                    ->orWhere(function (Builder $completed): void {
+                        $completed->where('reservation.reservation_status', 'Completed')
+                            ->where(
+                                'reservation.contract_finalization_status',
+                                Reservation::CONTRACT_FINALIZED
+                            );
+                    });
+            })
+            ->whereRaw(
+                '(COALESCE(reservation_stall.end_date, reservation.end_date) IS NULL'
+                .' OR COALESCE(reservation_stall.end_date, reservation.end_date) >= ?)',
+                [$today]
+            )
+            ->select('reservation_stall.stall_id');
+
+        $requestStalls = DB::table('reservation_request_stall')
+            ->join(
+                'reservation_requests',
+                'reservation_request_stall.request_id',
+                '=',
+                'reservation_requests.request_id'
+            )
+            ->where('reservation_requests.vendor_id', $vendorId)
+            ->where(function (Builder $query): void {
+                $query->where(
+                    'reservation_requests.request_status',
+                    ReservationRequest::STATUS_PENDING
+                )->orWhere(function (Builder $approved): void {
+                    $approved->where(
+                        'reservation_requests.request_status',
+                        ReservationRequest::STATUS_APPROVED
+                    )->whereNull('reservation_requests.reservation_id');
+                });
+            })
+            ->select('reservation_request_stall.stall_id');
+
+        return DB::query()
+            ->fromSub($reservationStalls->union($requestStalls), 'committed_stalls')
+            ->select('stall_id')
+            ->distinct()
+            ->orderBy('stall_id')
+            ->pluck('stall_id')
+            ->map(fn ($stallId): int => (int) $stallId)
+            ->all();
+    }
+
     public function hasCurrentOrUpcomingPendingRequest(int $stallId, string $today): bool
     {
         return DB::table('reservation_request_stall')

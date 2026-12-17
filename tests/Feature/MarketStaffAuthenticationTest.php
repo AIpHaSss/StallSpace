@@ -7,6 +7,7 @@ use App\Http\Controllers\Admin\MarketStaffController;
 use App\Mail\MarketStaffActivationMail;
 use App\Models\MarketStaff;
 use App\Services\MarketStaffActivationService;
+use App\Services\MarketStaffResponsibilityPreviewService;
 use App\Support\MailTransportPolicy;
 use Illuminate\Http\Request;
 use Illuminate\Database\Schema\Blueprint;
@@ -50,6 +51,14 @@ class MarketStaffAuthenticationTest extends TestCase
             $table->integer('staff_id')->nullable();
             $table->string('first_name', 50)->nullable();
             $table->string('last_name', 50)->nullable();
+            $table->string('status', 20)->default('Pending');
+        });
+
+        Schema::create('vendor_approval_requests', function (Blueprint $table): void {
+            $table->increments('request_id');
+            $table->string('request_type', 20);
+            $table->integer('staff_id');
+            $table->integer('vendor_id')->nullable();
             $table->string('status', 20)->default('Pending');
         });
 
@@ -128,6 +137,21 @@ class MarketStaffAuthenticationTest extends TestCase
             $table->unsignedTinyInteger('block_number')->unique();
         });
 
+        Schema::create('delinquency_cases', function (Blueprint $table): void {
+            $table->bigIncrements('case_id');
+            $table->integer('vendor_id')->nullable();
+            $table->integer('reservation_id');
+            $table->string('case_status', 40)->default('Open');
+            $table->integer('operational_staff_id')->nullable();
+        });
+
+        Schema::create('rental_summary_review_cycles', function (Blueprint $table): void {
+            $table->bigIncrements('cycle_id');
+            $table->integer('reservation_id');
+            $table->unsignedInteger('cycle_number');
+            $table->string('status', 50)->default('Awaiting Staff Endorsements');
+        });
+
         $staffCredentialsMigration = require base_path(
             'database/migrations/2026_12_08_134300_add_login_credentials_to_market_staff_table.php'
         );
@@ -189,6 +213,9 @@ class MarketStaffAuthenticationTest extends TestCase
         Schema::dropIfExists('audit_logs');
         Schema::dropIfExists('market_staff_activation_tokens');
         Schema::dropIfExists('market_staff_blocks');
+        Schema::dropIfExists('rental_summary_review_cycles');
+        Schema::dropIfExists('delinquency_cases');
+        Schema::dropIfExists('vendor_approval_requests');
         Schema::dropIfExists('installment_schedule_items');
         Schema::dropIfExists('installment_schedule');
         Schema::dropIfExists('payment');
@@ -738,7 +765,8 @@ class MarketStaffAuthenticationTest extends TestCase
         app(MarketStaffController::class)->update(
             $request,
             $staleRouteModel,
-            $activation
+            $activation,
+            app(MarketStaffResponsibilityPreviewService::class)
         );
 
         $this->assertDatabaseHas('market_staff', [
@@ -1502,6 +1530,8 @@ class MarketStaffAuthenticationTest extends TestCase
 
     public function test_mail_configuration_enforces_smtp_and_queue_timeout_margins(): void
     {
+        config(['mail.mailers.smtp.timeout' => 20]);
+
         $activation = app(MarketStaffActivationService::class);
         $job = new SendMarketStaffActivationEmail(1, str_repeat('a', 64));
 

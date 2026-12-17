@@ -74,6 +74,22 @@
         'Pending' => 'pill-yellow',
         'Inactive' => 'pill-gray',
     ];
+
+    $canTransferResponsibilities = $staffMember->status === 'Active'
+        && $activeStaff->isNotEmpty();
+    $canTransferSelectedBlocks = $canTransferResponsibilities
+        && $assignedBlocks->isNotEmpty();
+    $transferScope = old('transfer_scope', 'full');
+    if (
+        ! in_array($transferScope, ['full', 'selected'], true)
+        || ($transferScope === 'selected' && ! $canTransferSelectedBlocks)
+    ) {
+        $transferScope = 'full';
+    }
+    $oldSelectedBlocks = old('selected_blocks', []);
+    $oldSelectedBlocks = is_array($oldSelectedBlocks)
+        ? array_map('strval', $oldSelectedBlocks)
+        : [];
 @endphp
 
 {{-- STAFF OVERVIEW --}}
@@ -117,7 +133,150 @@
 
 </div>
 
-{{-- STAFF INFORMATION AND FULL TRANSFER --}}
+{{-- RESPONSIBILITY PREVIEW --}}
+<section class="panel" style="margin-top:22px;">
+    <div class="panel-head">
+        <div>
+            <h3>Responsibility preview</h3>
+            <p class="muted tiny">
+                Current operational work, historical attribution, and items that need attention before deactivation.
+            </p>
+        </div>
+    </div>
+
+    @php
+        $previewCounts = $responsibilityPreview['counts'];
+    @endphp
+
+    <div class="hint">
+        {{ $previewCounts['vendors'] }} vendor(s),
+        {{ $previewCounts['stalls'] }} registered stall(s),
+        {{ $previewCounts['blocks'] }} block(s),
+        {{ $previewCounts['pending_request_responsibilities'] }} pending reservation-request stall responsibility(ies),
+        {{ $previewCounts['unfinalized_reservation_responsibilities'] }} unfinalized reservation-stall responsibility(ies),
+        {{ $previewCounts['pending_vendor_approval_requests'] }} pending vendor approval request(s),
+        {{ $previewCounts['rental_summary_reviews'] }} open rental-summary review(s),
+        {{ $previewCounts['unresolved_delinquency_cases'] }} unresolved delinquency case(s).
+    </div>
+
+    @if ($responsibilityPreview['direct_deactivation_blockers'] !== [])
+        <div class="field-error" style="margin-top:14px;">
+            <strong>Direct deactivation is blocked.</strong>
+            <ul style="margin:8px 0 0 20px;">
+                @foreach ($responsibilityPreview['direct_deactivation_blockers'] as $blocker)
+                    <li>{{ $blocker['count'] }} {{ $blocker['label'] }}</li>
+                @endforeach
+            </ul>
+        </div>
+    @else
+        <p class="hint" style="margin-top:14px;">No unresolved operational responsibilities block direct deactivation.</p>
+    @endif
+
+    @if ($responsibilityPreview['pending_vendor_approval_requests']->isNotEmpty())
+        <details style="margin-top:14px;">
+            <summary><strong>Pending vendor approval requests (must be resolved first)</strong></summary>
+            <ul style="margin:8px 0 0 20px;">
+                @foreach ($responsibilityPreview['pending_vendor_approval_requests'] as $vendorRequest)
+                    <li>
+                        <a href="{{ route('admin.vendor-requests.show', $vendorRequest->request_id) }}">
+                            Request #{{ $vendorRequest->request_id }}
+                        </a>
+                        — {{ ucfirst($vendorRequest->request_type) }}
+                        @if ($vendorRequest->vendor)
+                            for {{ $vendorRequest->vendor->business_name }}
+                        @endif
+                        — still attributed to the original submitter.
+                    </li>
+                @endforeach
+            </ul>
+        </details>
+    @endif
+
+    @if ($responsibilityPreview['pending_request_responsibilities']->isNotEmpty())
+        <details style="margin-top:12px;">
+            <summary><strong>Pending reservation-request responsibilities</strong></summary>
+            <ul style="margin:8px 0 0 20px;">
+                @foreach ($responsibilityPreview['pending_request_responsibilities'] as $row)
+                    <li>
+                        Request #{{ $row->request_id }}, stall #{{ $row->stall_id }}
+                        @if ($row->responsible_staff_id === null || ! $row->stall || (int) $row->stall->staff_id !== (int) $staffMember->staff_id)
+                            — {{ $responsibilityPreview['conflicts']->firstWhere('record_id', (int) $row->request_id)['reason'] ?? 'assignment requires review' }}
+                        @else
+                            — transferable with its stall allocation.
+                        @endif
+                    </li>
+                @endforeach
+            </ul>
+        </details>
+    @endif
+
+    @if ($responsibilityPreview['unfinalized_reservation_responsibilities']->isNotEmpty())
+        <details style="margin-top:12px;">
+            <summary><strong>Unfinalized reservation responsibilities</strong></summary>
+            <ul style="margin:8px 0 0 20px;">
+                @foreach ($responsibilityPreview['unfinalized_reservation_responsibilities'] as $row)
+                    <li>
+                        Reservation #{{ $row->reservation_id }}, stall #{{ $row->stall_id }}
+                        — verification {{ $row->staff_verification_status ?? 'Pending' }};
+                        replacement verification is required after transfer.
+                    </li>
+                @endforeach
+            </ul>
+        </details>
+    @endif
+
+    @if ($responsibilityPreview['rental_summary_reviews']->isNotEmpty())
+        <details style="margin-top:12px;">
+            <summary><strong>Rental-summary review requirements</strong></summary>
+            <ul style="margin:8px 0 0 20px;">
+                @foreach ($responsibilityPreview['rental_summary_reviews'] as $review)
+                    <li>
+                        Reservation #{{ $review['reservation_id'] }},
+                        cycle {{ $review['cycle_number'] ?? '—' }}:
+                        {{ $review['status'] ?? 'Review state unavailable' }}.
+                        Existing endorsements remain attributed to their original staff;
+                        replacement endorsements are required for the replacement's current stall scope.
+                    </li>
+                @endforeach
+            </ul>
+        </details>
+    @endif
+
+    @if ($responsibilityPreview['unresolved_delinquency_cases']->isNotEmpty())
+        <details style="margin-top:12px;">
+            <summary><strong>Unresolved delinquency cases</strong></summary>
+            <ul style="margin:8px 0 0 20px;">
+                @foreach ($responsibilityPreview['unresolved_delinquency_cases'] as $case)
+                    <li>
+                        {{ $case->code }} — {{ $case->case_status }},
+                        {{ $case->vendor?->full_name ?? 'vendor unavailable' }}.
+                        The operational assignee will be set separately; finalized reservation responsibility and Market Admin assignment remain unchanged.
+                    </li>
+                @endforeach
+            </ul>
+        </details>
+    @endif
+
+    @if ($responsibilityPreview['conflicts']->isNotEmpty())
+        <details open style="margin-top:12px;">
+            <summary><strong>Conflicting or unassigned records</strong></summary>
+            <ul style="margin:8px 0 0 20px;">
+                @foreach ($responsibilityPreview['conflicts'] as $conflict)
+                    <li>{{ $conflict['reason'] }} Record #{{ $conflict['record_id'] }}, stall #{{ $conflict['stall_id'] }}.</li>
+                @endforeach
+            </ul>
+        </details>
+    @endif
+
+    @if ($responsibilityPreview['historical_reservation_responsibilities']->isNotEmpty())
+        <p class="muted tiny" style="margin-top:14px;">
+            {{ $responsibilityPreview['counts']['historical_reservation_responsibilities'] }}
+            finalized reservation-stall record(s) remain attributed to this staff member. Historical verification and payment attribution are not transferred.
+        </p>
+    @endif
+</section>
+
+{{-- STAFF INFORMATION AND RESPONSIBILITY TRANSFER --}}
 <div class="two-col" style="margin-top:22px;">
 
     {{-- STAFF INFORMATION --}}
@@ -245,256 +404,364 @@
 
     </section>
 
-    {{-- FULL RESPONSIBILITY TRANSFER --}}
-    <section class="panel">
+    {{-- RESPONSIBILITY TRANSFER --}}
+    <section class="panel" data-responsibility-transfer>
+        <h3>Transfer Responsibilities</h3>
 
-        <h3>Transfer responsibilities</h3>
-
-        @if ($staffMember->status === 'Active')
-
-            <p class="muted tiny">
-                Transfer vendors, registered stalls, blocks, pending request-stall responsibilities,
-                and unfinished reservation-stall responsibilities to another active Market Staff member.
-            </p>
-
-            @if ($activeStaff->isNotEmpty())
-
-                <form method="POST"
-                      action="{{ route('admin.market-staff.transfer-responsibilities', $staffMember) }}"
-                      onsubmit="return confirm('Transfer ALL responsibilities and deactivate {{ $staffMember->full_name }}?')">
-
-                    @csrf
-                    @method('PATCH')
-
-                    <div class="field" style="margin-top:18px;">
-
-                        <label for="replacement_staff_id">
-                            Replacement Market Staff
-                            <span class="req">*</span>
-                        </label>
-
-                        <select id="replacement_staff_id"
-                                name="replacement_staff_id"
-                                required>
-
-                            <option value="">Select replacement staff</option>
-
-                            @foreach ($activeStaff as $member)
-                                <option value="{{ $member->staff_id }}">
-                                    {{ $member->full_name }}
-                                </option>
-                            @endforeach
-
-                        </select>
-
-                        @error('replacement_staff_id')
-                            <p class="field-error">{{ $message }}</p>
-                        @enderror
-
-                    </div>
-
-                    <div class="hint" style="margin-bottom:16px;">
-                        Workload to transfer:
-                        {{ $staffMember->vendors->count() }} vendor(s),
-                        {{ $staffMember->stalls->count() }} registered stall(s),
-                        {{ $assignedBlocks->count() }} block(s),
-                        {{ $pendingRequestResponsibilityCount }} pending request-stall assignment(s),
-                        and {{ $unfinalizedReservationResponsibilityCount }} unfinalized reservation-stall assignment(s).
-                        Finalized reservations and all payment records remain unchanged.
-                    </div>
-
-                    <button type="submit" class="btn btn-primary">
-                        Transfer responsibilities
-                    </button>
-
-                </form>
-
-            @else
-
-                <p class="hint" style="margin-top:16px;">
-                    No other active Market Staff members are available
-                    to receive these responsibilities.
-                </p>
-
-            @endif
-
-        @else
-
+        @if ($staffMember->status !== 'Active')
             <div style="margin:16px 0;">
                 <span class="pill pill-gray">Inactive</span>
             </div>
-
             <p class="muted tiny">
-                This staff member is inactive and cannot receive new assignments.
-            </p>
-
-            <p class="hint" style="margin-top:12px;">
+                This staff member is inactive and cannot transfer or receive responsibilities.
                 Previous assignment history is retained.
             </p>
+        @elseif (! $activeStaff->isNotEmpty())
+            <p class="hint" style="margin-top:16px;">
+                No other active Market Staff members are available to receive responsibilities.
+            </p>
+        @else
+            <div class="field" style="margin-top:18px;">
+                <label for="transfer_scope">Transfer scope</label>
+                <select id="transfer_scope"
+                        data-transfer-scope
+                        disabled>
+                    <option value="full" @selected($transferScope === 'full')>
+                        Option A: Transfer All Responsibilities and Deactivate
+                    </option>
+                    <option value="selected"
+                            @selected($transferScope === 'selected')
+                            @disabled(! $canTransferSelectedBlocks)>
+                        Option B: Transfer Selected Blocks
+                    </option>
+                </select>
+                @if (! $canTransferSelectedBlocks)
+                    <p class="muted tiny">
+                        Selected-block transfer is unavailable because this staff member has no assigned blocks.
+                    </p>
+                @endif
+            </div>
 
+            <div data-transfer-mode-panel="full" @if ($transferScope !== 'full') hidden @endif>
+                <div class="hint" style="margin-bottom:16px;">
+                    All eligible responsibilities will be transferred. The outgoing Market Staff account
+                    will be deactivated only after the transfer succeeds. Pending vendor approval requests
+                    must be resolved first. Finalized reservation history and payment attribution remain unchanged.
+                </div>
+
+                <form method="POST"
+                      action="{{ route('admin.market-staff.transfer-responsibilities', $staffMember) }}"
+                      data-transfer-form="full"
+                      data-confirm-message="Transfer all responsibilities from {{ $staffMember->full_name }} and deactivate that account only after the transfer succeeds?">
+                    @csrf
+                    @method('PATCH')
+                    <input type="hidden" name="transfer_scope" value="full">
+
+                    <div class="field">
+                        <label for="full_replacement_staff_id">
+                            Default replacement Market Staff <span class="req">*</span>
+                        </label>
+                        <select id="full_replacement_staff_id"
+                                name="replacement_staff_id"
+                                required>
+                            <option value="">Select replacement staff</option>
+                            @foreach ($activeStaff as $member)
+                                <option value="{{ $member->staff_id }}"
+                                    @selected($transferScope === 'full' && old('replacement_staff_id') == $member->staff_id)>
+                                    {{ $member->full_name }}
+                                </option>
+                            @endforeach
+                        </select>
+                        @error('replacement_staff_id')
+                            <p class="field-error">{{ $message }}</p>
+                        @enderror
+                        <p class="muted tiny">
+                            This replacement receives stalls without a recognized block assignment and any block left on “Use default”.
+                        </p>
+                    </div>
+
+                    @if ($assignedBlocks->isNotEmpty())
+                        <details style="margin:14px 0;">
+                            <summary><strong>Distribute blocks among replacements</strong></summary>
+                            <div style="display:grid;gap:12px;margin-top:12px;">
+                                @foreach ($assignedBlocks as $block)
+                                    <div class="field">
+                                        <label for="full_transfer_block_{{ $block }}">Block {{ $block }}</label>
+                                        <select id="full_transfer_block_{{ $block }}"
+                                                name="block_replacements[{{ $block }}]">
+                                            <option value="">Use default replacement</option>
+                                            @foreach ($activeStaff as $member)
+                                                <option value="{{ $member->staff_id }}"
+                                                    @selected(old('block_replacements.'.$block) == $member->staff_id)>
+                                                    {{ $member->full_name }}
+                                                </option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+                                @endforeach
+                            </div>
+                        </details>
+                    @endif
+
+                    @if ($responsibilityPreview['unresolved_delinquency_cases']->isNotEmpty())
+                        <details style="margin:14px 0;">
+                            <summary><strong>Assign unresolved delinquency cases</strong></summary>
+                            <p class="muted tiny">
+                                Each case has one operational staff assignee. If its related stalls map to different replacements, select one here.
+                            </p>
+                            <div style="display:grid;gap:12px;margin-top:12px;">
+                                @foreach ($responsibilityPreview['unresolved_delinquency_cases'] as $case)
+                                    <div class="field">
+                                        <label for="full_transfer_case_{{ $case->case_id }}">
+                                            {{ $case->code }} — {{ $case->vendor?->full_name ?? 'Vendor unavailable' }}
+                                        </label>
+                                        <select id="full_transfer_case_{{ $case->case_id }}"
+                                                name="delinquency_replacements[{{ $case->case_id }}]">
+                                            <option value="">Match its stall allocation automatically</option>
+                                            @foreach ($activeStaff as $member)
+                                                <option value="{{ $member->staff_id }}"
+                                                    @selected(old('delinquency_replacements.'.$case->case_id) == $member->staff_id)>
+                                                    {{ $member->full_name }}
+                                                </option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+                                @endforeach
+                            </div>
+                        </details>
+                    @endif
+
+                    <p class="muted tiny" style="margin-bottom:16px;">
+                        Review the responsibility preview above before continuing. Full transfer retains the existing
+                        pending vendor approval blockers and offboarding checks.
+                    </p>
+                    <button type="submit" class="btn btn-primary">Transfer all and deactivate</button>
+                </form>
+            </div>
+
+            <div data-transfer-mode-panel="selected" @if ($transferScope !== 'selected') hidden @endif>
+                <div class="hint" style="margin-bottom:16px;">
+                    Only selected blocks and their associated responsibilities will be transferred. Both the outgoing
+                    and destination staff accounts remain Active. Finalized reservation history and payment attribution
+                    remain unchanged.
+                </div>
+
+                @if ($canTransferSelectedBlocks)
+                    <form method="POST"
+                          action="{{ route('admin.market-staff.transfer-selected-blocks', $staffMember) }}"
+                          data-transfer-form="selected"
+                          data-confirm-message="Transfer only the selected blocks and their related assignments? Both staff accounts will remain Active.">
+                        @csrf
+                        @method('PATCH')
+                        <input type="hidden" name="transfer_scope" value="selected">
+
+                        <div class="field">
+                            <label for="selected_replacement_staff_id">
+                                Destination Market Staff <span class="req">*</span>
+                            </label>
+                            <select id="selected_replacement_staff_id"
+                                    name="replacement_staff_id"
+                                    required>
+                                <option value="">Select destination staff</option>
+                                @foreach ($activeStaff as $member)
+                                    <option value="{{ $member->staff_id }}"
+                                        @selected($transferScope === 'selected' && old('replacement_staff_id') == $member->staff_id)>
+                                        {{ $member->full_name }}
+                                    </option>
+                                @endforeach
+                            </select>
+                            @error('replacement_staff_id')
+                                <p class="field-error">{{ $message }}</p>
+                            @enderror
+                        </div>
+
+                        <div class="field" style="margin-top:20px;">
+                            <label>Select blocks to transfer <span class="req">*</span></label>
+                            <p class="muted tiny">
+                                Only blocks currently assigned to {{ $staffMember->full_name }} are available.
+                                Associated vendors move only when their reservation-associated stalls are all included.
+                            </p>
+
+                            <div style="
+                                display:grid;
+                                grid-template-columns:repeat(auto-fill,minmax(220px,1fr));
+                                gap:12px;
+                                margin-top:14px;
+                            ">
+                                @foreach ($assignedBlocks as $block)
+                                    @php
+                                        $blockStallIds = $responsibilityPreview['stalls']
+                                            ->filter(fn ($stall): bool => $stall->block_number === (int) $block)
+                                            ->pluck('stall_id')
+                                            ->map(fn ($stallId): int => (int) $stallId);
+                                        $blockPendingCount = $responsibilityPreview['pending_request_responsibilities']
+                                            ->filter(fn ($row): bool => $blockStallIds->contains((int) $row->stall_id))
+                                            ->count();
+                                        $blockUnfinalizedCount = $responsibilityPreview['unfinalized_reservation_responsibilities']
+                                            ->filter(fn ($row): bool => $blockStallIds->contains((int) $row->stall_id))
+                                            ->count();
+                                    @endphp
+                                    <label style="
+                                        display:flex;
+                                        align-items:flex-start;
+                                        gap:10px;
+                                        padding:12px;
+                                        border:1px solid var(--border);
+                                        border-radius:8px;
+                                        cursor:pointer;
+                                        margin:0;
+                                    ">
+                                        <input
+                                            type="checkbox"
+                                            name="selected_blocks[]"
+                                            value="{{ $block }}"
+                                            data-selected-block
+                                            data-stall-count="{{ $blockStallIds->count() }}"
+                                            data-pending-count="{{ $blockPendingCount }}"
+                                            data-unfinalized-count="{{ $blockUnfinalizedCount }}"
+                                            style="width:17px;height:17px;flex:none;margin-top:2px;"
+                                            {{ in_array((string) $block, $oldSelectedBlocks, true) ? 'checked' : '' }}
+                                        >
+                                        <span>
+                                            <strong>Block {{ $block }}</strong>
+                                            <small class="muted tiny" style="display:block;font-weight:400;">
+                                                {{ $blockStallIds->count() }} stall(s),
+                                                {{ $blockPendingCount }} pending request responsibility(ies),
+                                                {{ $blockUnfinalizedCount }} unfinished reservation responsibility(ies)
+                                            </small>
+                                        </span>
+                                    </label>
+                                @endforeach
+                            </div>
+                            <p class="muted tiny" data-selected-block-summary aria-live="polite" style="margin-top:10px;">
+                                Select one or more blocks to see the responsibility totals for this transfer.
+                            </p>
+                            <p class="field-error" data-selected-block-error hidden>
+                                Select at least one block to transfer.
+                            </p>
+                            @error('selected_blocks')
+                                <p class="field-error">{{ $message }}</p>
+                            @enderror
+                            @error('selected_blocks.*')
+                                <p class="field-error">{{ $message }}</p>
+                            @enderror
+                        </div>
+
+                        <div class="hint" style="margin-top:20px;margin-bottom:16px;">
+                            <strong>Selected-block rules:</strong>
+                            <ul style="margin:8px 0 0 18px;">
+                                <li>Pending request and unfinished reservation-stall responsibilities for selected stalls move with the block.</li>
+                                <li>Only unresolved delinquency cases explicitly assigned to this staff member and wholly within the selected responsibilities move. Cross-block cases block the transfer; legacy unassigned cases remain unchanged.</li>
+                                <li>All stalls associated with a transferred vendor must be included; otherwise that vendor assignment remains with the outgoing staff member.</li>
+                                <li>Both staff members remain Active.</li>
+                            </ul>
+                        </div>
+                        <button type="submit" class="btn btn-primary">Transfer selected blocks</button>
+                    </form>
+                @else
+                    <p class="hint">This staff member currently has no assigned blocks to transfer.</p>
+                @endif
+            </div>
         @endif
-
     </section>
 
 </div>
 
-{{-- SELECTIVE BLOCK TRANSFER --}}
-<section class="panel" style="margin-top:22px;">
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        const section = document.querySelector('[data-responsibility-transfer]');
+        const scope = section?.querySelector('[data-transfer-scope]');
 
-    <div class="panel-head">
-        <div>
-            <h3>Transfer selected blocks</h3>
-            <p class="muted tiny">
-                Transfer only selected blocks, their registered stalls,
-                affected vendors, pending request-stall responsibilities, and unfinished reservation-stall responsibilities to another active Market Staff member.
-            </p>
-        </div>
-    </div>
+        if (!section || !scope) {
+            return;
+        }
 
-    @if ($staffMember->status === 'Active')
+        scope.disabled = false;
 
-        @if ($activeStaff->isNotEmpty() && $assignedBlocks->isNotEmpty())
+        const panels = [...section.querySelectorAll('[data-transfer-mode-panel]')];
+        const updateScope = () => {
+            panels.forEach((panel) => {
+                panel.hidden = panel.dataset.transferModePanel !== scope.value;
+            });
+        };
 
-            <form method="POST"
-                  action="{{ route('admin.market-staff.transfer-selected-blocks', $staffMember) }}"
-                  onsubmit="return confirm('Are you sure you want to transfer the selected blocks and their affected assignments? Both staff members will remain Active.')">
+        scope.addEventListener('change', updateScope);
+        updateScope();
 
-                @csrf
-                @method('PATCH')
+        const fullForm = section.querySelector('[data-transfer-form="full"]');
+        fullForm?.addEventListener('submit', (event) => {
+            if (scope.value !== 'full') {
+                event.preventDefault();
+                updateScope();
+                return;
+            }
 
-                {{-- DESTINATION STAFF --}}
-                <div class="field" style="margin-top:18px;">
+            if (!window.confirm(fullForm.dataset.confirmMessage)) {
+                event.preventDefault();
+            }
+        });
 
-                    <label for="selected_replacement_staff_id">
-                        Destination Market Staff
-                        <span class="req">*</span>
-                    </label>
+        const selectedForm = section.querySelector('[data-transfer-form="selected"]');
+        if (selectedForm) {
+            const blockInputs = [...selectedForm.querySelectorAll('[data-selected-block]')];
+            const selectedSummary = selectedForm.querySelector('[data-selected-block-summary]');
+            const selectedBlockError = selectedForm.querySelector('[data-selected-block-error]');
 
-                    <select id="selected_replacement_staff_id"
-                            name="replacement_staff_id"
-                            required>
+            const updateSelectedSummary = () => {
+                const selectedBlocks = blockInputs.filter((input) => input.checked);
 
-                        <option value="">Select destination staff</option>
+                if (!selectedSummary) {
+                    return;
+                }
 
-                        @foreach ($activeStaff as $member)
-                            <option value="{{ $member->staff_id }}">
-                                {{ $member->full_name }}
-                            </option>
-                        @endforeach
+                if (selectedBlocks.length === 0) {
+                    selectedSummary.textContent = 'Select one or more blocks to see the responsibility totals for this transfer.';
+                    return;
+                }
 
-                    </select>
+                const totals = selectedBlocks.reduce((result, input) => ({
+                    stalls: result.stalls + Number(input.dataset.stallCount),
+                    pending: result.pending + Number(input.dataset.pendingCount),
+                    unfinalized: result.unfinalized + Number(input.dataset.unfinalizedCount),
+                }), { stalls: 0, pending: 0, unfinalized: 0 });
 
-                    @error('replacement_staff_id')
-                        <p class="field-error">{{ $message }}</p>
-                    @enderror
+                selectedSummary.textContent =
+                    `${selectedBlocks.length} block(s) selected: ${totals.stalls} stall(s), `
+                    + `${totals.pending} pending request responsibility(ies), `
+                    + `${totals.unfinalized} unfinished reservation responsibility(ies).`;
+            };
 
-                </div>
+            blockInputs.forEach((input) => input.addEventListener('change', () => {
+                if (selectedBlockError) {
+                    selectedBlockError.hidden = true;
+                }
+                updateSelectedSummary();
+            }));
+            updateSelectedSummary();
 
-                {{-- SELECT BLOCKS --}}
-                <div class="field" style="margin-top:20px;">
+            selectedForm.addEventListener('submit', (event) => {
+                if (scope.value !== 'selected') {
+                    event.preventDefault();
+                    updateScope();
+                    return;
+                }
 
-                    <label>
-                        Select blocks to transfer
-                        <span class="req">*</span>
-                    </label>
+                if (blockInputs.length > 0 && !blockInputs.some((input) => input.checked)) {
+                    event.preventDefault();
+                    if (selectedBlockError) {
+                        selectedBlockError.hidden = false;
+                    }
+                    blockInputs[0].focus();
+                    return;
+                }
 
-                    <p class="muted tiny">
-                        Only blocks currently assigned to
-                        {{ $staffMember->full_name }} are displayed.
-                    </p>
-
-                    <div style="
-                        display:grid;
-                        grid-template-columns:repeat(auto-fill,minmax(130px,1fr));
-                        gap:12px;
-                        margin-top:14px;
-                    ">
-
-                        @foreach ($assignedBlocks as $block)
-
-                            <label style="
-                                display:flex;
-                                align-items:center;
-                                gap:9px;
-                                padding:12px;
-                                border:1px solid var(--border);
-                                border-radius:8px;
-                                cursor:pointer;
-                            ">
-
-                                <input
-                                    type="checkbox"
-                                    name="selected_blocks[]"
-                                    value="{{ $block }}"
-                                    style="width:17px;height:17px;"
-                                    {{ in_array((string) $block, old('selected_blocks', []), true) ? 'checked' : '' }}
-                                >
-
-                                <span>
-                                    Block {{ $block }}
-                                </span>
-
-                            </label>
-
-                        @endforeach
-
-                    </div>
-
-                    @error('selected_blocks')
-                        <p class="field-error">{{ $message }}</p>
-                    @enderror
-
-                    @error('selected_blocks.*')
-                        <p class="field-error">{{ $message }}</p>
-                    @enderror
-
-                </div>
-
-                {{-- TRANSFER INFORMATION --}}
-                <div class="hint" style="margin-top:20px;margin-bottom:16px;">
-
-                    <strong>Important:</strong>
-
-                    <ul style="margin:8px 0 0 18px;">
-                        <li>Only selected blocks will be transferred.</li>
-                        <li>Registered stalls in those blocks will follow.</li>
-                        <li>Affected vendors will also be reassigned.</li>
-                        <li>Pending request and unfinished reservation responsibilities for those stalls will move; transferred reservation verifications must be completed again.</li>
-                        <li>All stalls associated with an affected vendor must be included in the selected blocks.</li>
-                        <li>Both Market Staff members remain Active.</li>
-                        <li>Finalized reservation responsibilities and all payment records remain unchanged.</li>
-                    </ul>
-
-                </div>
-
-                <button type="submit" class="btn btn-primary">
-                    Transfer selected blocks
-                </button>
-
-            </form>
-
-        @else
-
-            <p class="hint" style="margin-top:16px;">
-                @if ($assignedBlocks->isEmpty())
-                    This staff member currently has no assigned blocks to transfer.
-                @else
-                    No other active Market Staff members are available
-                    to receive selected blocks.
-                @endif
-            </p>
-
-        @endif
-
-    @else
-
-        <p class="hint" style="margin-top:16px;">
-            Selective block transfers are available only for Active staff members.
-        </p>
-
-    @endif
-
-</section>
+                if (!window.confirm(selectedForm.dataset.confirmMessage)) {
+                    event.preventDefault();
+                }
+            });
+        }
+    });
+</script>
 
 {{-- ASSIGNED VENDORS --}}
 <section class="panel" style="margin-top:22px;">
@@ -623,6 +890,29 @@
 
     </div>
 
+</section>
+
+{{-- TRANSFER AND STATUS HISTORY --}}
+<section class="panel" style="margin-top:22px;">
+    <div class="panel-head">
+        <div>
+            <h3>Transfer and status history</h3>
+            <p class="muted tiny">Recent aggregate transfers and Market Staff activation/deactivation events.</p>
+        </div>
+    </div>
+
+    @forelse ($transferHistory as $historyItem)
+        <div class="kv">
+            <span>
+                {{ $historyItem->created_at?->format('d M Y H:i') ?? '—' }}
+                · {{ str_replace('_', ' ', $historyItem->action) }}
+            </span>
+            <b>{{ $historyItem->actor_name ?? 'Administrator' }}</b>
+        </div>
+        <p class="muted tiny">{{ $historyItem->description }}</p>
+    @empty
+        <p class="muted tiny">No transfer or activation/deactivation history is recorded for this staff member.</p>
+    @endforelse
 </section>
 
 {{-- HISTORICAL RECORDS NOTE --}}

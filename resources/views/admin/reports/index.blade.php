@@ -1,668 +1,429 @@
 @extends('layouts.admin')
 @section('title', 'Reports')
 @section('section', 'Reports')
-@section('heading', 'Occupancy Reports')
-@section('subheading', 'Review daily and monthly occupancy across stall reservations and vendor records.')
+@section('heading', 'Reports')
+@section('subheading', 'Review market activity using clearly defined dates and current snapshots.')
 
 @section('actions')
-<button class="btn btn-outline btn-sm report-print-action" type="button" onclick="window.print()">
-    Print report
-</button>
+    <button class="btn btn-outline btn-sm report-print-action" type="button" onclick="window.print()">
+        Print report
+    </button>
 @endsection
 
 @section('content')
-@php
-    $pillFor = ['Confirmed' => 'pill-green', 'Pending' => 'pill-yellow', 'Cancelled' => 'pill-gray'];
-    $vPill = ['Active' => 'pill-green', 'Pending' => 'pill-yellow', 'Inactive' => 'pill-gray'];
-@endphp
+    @php
+        $periodLabels = [
+            'daily' => 'Daily',
+            'weekly' => 'Weekly',
+            'monthly' => 'Monthly',
+            'quarterly' => 'Quarterly',
+            'yearly' => 'Yearly',
+            'custom' => 'Custom range',
+        ];
+        $reservationDateDirection = $sort === 'reservation_date' && $direction === 'asc'
+            ? 'desc'
+            : 'asc';
+        $reservationIdDirection = $sort === 'reservation_id' && $direction === 'asc'
+            ? 'desc'
+            : 'asc';
+        $reservationStatusDirection = $sort === 'reservation_status' && $direction === 'asc'
+            ? 'desc'
+            : 'asc';
+    @endphp
 
-<style>
-    .reports-page {
-        display: grid;
-        gap: 18px;
-    }
+    <style>
+        .reports-workspace { display: grid; gap: 18px; }
+        .reports-workspace .panel { margin: 0; padding: 20px; }
+        .report-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 15px; }
+        .report-section-heading h2 { margin: 0; color: var(--forest); font-size: 16px; font-weight: 900; }
+        .report-section-heading p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+        .report-filter-form { display: grid; gap: 14px; }
+        .report-filter-primary, .report-custom-range, .report-secondary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; gap: 12px; }
+        .report-custom-range { grid-column: span 2; }
+        .report-filter-form .filter-field { min-width: 0; margin: 0; }
+        .report-filter-form .filter-field > span, .report-filter-form label > span { display: block; margin-bottom: 5px; color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+        .report-filter-form input, .report-filter-form select { width: 100%; min-height: 40px; }
+        .report-filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        .report-more-filters { border-top: 1px solid var(--line); padding-top: 11px; }
+        .report-more-filters summary { width: fit-content; color: var(--forest); cursor: pointer; font-size: 12px; font-weight: 800; }
+        .report-more-filters summary:focus-visible, .report-sort-link:focus-visible { outline: 3px solid var(--forest); outline-offset: 3px; border-radius: 4px; }
+        .report-secondary-grid { margin-top: 13px; }
+        .report-error { display: block; margin-top: 4px; color: var(--danger, #a13d35); font-size: 11px; }
+        .report-filter-summary { display: grid; gap: 9px; padding: 14px 17px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+        .report-filter-summary-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
+        .report-filter-summary-top strong { color: var(--forest); font-size: 13px; }
+        .report-filter-summary-top span { color: var(--muted); font-size: 11px; }
+        .report-filter-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+        .report-filter-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; background: #fbfaf3; color: var(--forest); font-size: 10px; font-weight: 700; }
+        .report-clear-filters { color: var(--forest); font-size: 11px; font-weight: 800; }
+        .report-summary-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 11px; }
+        .report-stat { min-width: 0; padding: 15px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+        .report-stat-label { display: block; color: var(--muted); font-size: 11px; font-weight: 800; }
+        .report-stat-value { display: block; margin: 8px 0 4px; color: var(--forest); font-size: 23px; font-weight: 900; line-height: 1.15; overflow-wrap: anywhere; }
+        .report-stat-note { display: block; color: var(--muted); font-size: 10px; line-height: 1.45; }
+        .report-definition-note { padding: 13px 15px; border-left: 3px solid var(--forest-2); border-radius: 7px; background: #f4f6f1; color: var(--muted); font-size: 11px; line-height: 1.55; }
+        .report-status-summary, .report-vendor-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 10px; background: #fbfaf3; }
+        .report-status-summary span, .report-vendor-summary span { color: var(--muted); font-size: 11px; }
+        .report-status-summary strong, .report-vendor-summary strong { color: var(--forest); }
+        .report-result-count { flex: none; color: var(--muted); font-size: 11px; font-weight: 700; }
+        .report-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+        .reports-workspace table.table { min-width: 720px; margin: 0; }
+        .reports-workspace .table th { padding: 10px 12px; background: #f4f2e7; color: #64746a; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+        .reports-workspace .table td { padding: 11px 12px; font-size: 12px; }
+        .report-sort-link { color: inherit; text-decoration: none; }
+        .report-sort-indicator { margin-left: 3px; color: var(--forest); }
+        .report-table-primary { color: var(--forest); font-weight: 800; }
+        .report-table-secondary { display: block; color: var(--muted); font-size: 10px; }
+        .report-empty { padding: 22px !important; color: var(--muted); text-align: center; }
+        .report-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+        .report-panel-heading h2 { margin: 0; color: var(--forest); font-size: 16px; font-weight: 900; }
+        .report-panel-heading p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+        .report-pagination { margin-top: 12px; }
+        [hidden] { display: none !important; }
 
-    .reports-page .panel {
-        margin: 0;
-        padding: 20px 22px;
-    }
-
-    .report-period-panel {
-        background: linear-gradient(120deg, var(--paper), #f5f3e8);
-    }
-
-    .report-panel-heading {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 16px;
-        margin-bottom: 16px;
-    }
-
-    .report-panel-heading h2 {
-        color: var(--forest);
-        font-size: 16px;
-        font-weight: 900;
-        letter-spacing: -.01em;
-    }
-
-    .report-panel-heading p {
-        margin-top: 3px;
-        color: var(--muted);
-        font-size: 12px;
-    }
-
-    .report-period-form {
-        display: flex;
-        align-items: flex-end;
-        flex-wrap: wrap;
-        gap: 14px;
-    }
-
-    .report-date-field {
-        width: min(220px, 100%);
-        margin: 0;
-    }
-
-    .report-date-field span,
-    .report-mode-field > span {
-        display: block;
-        margin-bottom: 6px;
-        color: var(--muted);
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: .04em;
-        text-transform: uppercase;
-    }
-
-    .report-mode-field {
-        margin: 0;
-    }
-
-    .report-period-form .seg {
-        gap: 3px;
-        padding: 3px;
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        background: #f3f1e7;
-    }
-
-    .report-period-form .seg .btn {
-        min-width: 82px;
-        padding: 7px 12px;
-        border: 0;
-        border-radius: 7px;
-        font-weight: 700;
-    }
-
-    .report-period-form .seg .btn:not(.on) {
-        background: transparent;
-        color: var(--muted);
-    }
-
-    .report-period-form .seg .btn:not(.on):hover {
-        background: rgba(36, 80, 59, .08);
-        color: var(--forest);
-    }
-
-    .report-period-caption {
-        align-self: center;
-        margin-left: auto;
-        color: var(--muted);
-        font-size: 12px;
-    }
-
-    .report-period-caption strong {
-        color: var(--forest);
-        text-transform: capitalize;
-    }
-
-    .report-summary-grid {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 14px;
-    }
-
-    .report-stat {
-        display: flex;
-        min-height: 112px;
-        align-items: flex-start;
-        gap: 13px;
-        padding: 17px;
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-        background: var(--paper);
-    }
-
-    .report-stat-icon {
-        display: grid;
-        width: 38px;
-        height: 38px;
-        flex: none;
-        place-items: center;
-        border-radius: 11px;
-        background: var(--green-soft);
-        color: var(--forest-2);
-    }
-
-    .report-stat-icon .icon {
-        width: 18px;
-        height: 18px;
-    }
-
-    .report-stat-label {
-        display: block;
-        color: var(--muted);
-        font-size: 12px;
-        font-weight: 700;
-    }
-
-    .report-stat-value {
-        display: block;
-        margin: 2px 0 1px;
-        color: var(--forest);
-        font-size: 27px;
-        font-weight: 900;
-        line-height: 1.15;
-    }
-
-    .report-stat-note {
-        color: var(--muted);
-        font-size: 11px;
-    }
-
-    .report-reservation-overview {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 10px;
-        margin-top: 16px;
-    }
-
-    .report-overview-item {
-        padding: 12px 14px;
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        background: #fbfaf3;
-    }
-
-    .report-overview-item span {
-        display: block;
-        color: var(--muted);
-        font-size: 11px;
-        font-weight: 700;
-    }
-
-    .report-overview-item strong {
-        display: block;
-        margin-top: 2px;
-        color: var(--forest);
-        font-size: 23px;
-        font-weight: 900;
-        line-height: 1.2;
-    }
-
-    .report-period-totals {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px 22px;
-        margin-top: 14px;
-        color: var(--muted);
-        font-size: 12px;
-    }
-
-    .report-period-totals strong {
-        color: var(--forest);
-    }
-
-    .report-table-panel .report-panel-heading {
-        align-items: center;
-        margin-bottom: 10px;
-    }
-
-    .report-live-label {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        padding: 5px 9px;
-        border-radius: 999px;
-        background: var(--green-soft);
-        color: var(--forest-2);
-        font-size: 10px;
-        font-weight: 800;
-        letter-spacing: .04em;
-        text-transform: uppercase;
-    }
-
-    .report-live-label::before {
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: var(--green);
-        content: '';
-    }
-
-    .report-table-wrap {
-        overflow-x: auto;
-        border: 1px solid var(--line);
-        border-radius: 10px;
-    }
-
-    .reports-page table.table {
-        min-width: 680px;
-    }
-
-    .reports-page .table th {
-        padding: 11px 13px;
-        background: #f4f2e7;
-        color: #64746a;
-        font-size: 10px;
-        letter-spacing: .055em;
-        text-transform: uppercase;
-    }
-
-    .reports-page .table td {
-        padding: 12px 13px;
-        font-size: 12px;
-    }
-
-    .reports-page .table tbody tr {
-        transition: background .15s ease;
-    }
-
-    .reports-page .table tbody tr:hover {
-        background: #faf9f1;
-    }
-
-    .report-table-primary {
-        color: var(--forest);
-        font-weight: 800;
-    }
-
-    .report-table-secondary {
-        color: var(--muted);
-        font-size: 11px;
-    }
-
-    .report-stall-list {
-        color: #45594c;
-        white-space: normal;
-    }
-
-    .report-vendor-summary {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 10px;
-        margin: 2px 0 14px;
-    }
-
-    .report-vendor-summary > div {
-        padding: 10px 12px;
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        background: #fbfaf3;
-    }
-
-    .report-vendor-summary small {
-        display: block;
-        color: var(--muted);
-        font-size: 10px;
-    }
-
-    .report-vendor-summary strong {
-        display: block;
-        margin-top: 2px;
-        color: var(--forest);
-        font-size: 20px;
-        font-weight: 900;
-    }
-
-    @media (max-width: 920px) {
-        .report-summary-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+        @media (max-width: 1100px) {
+            .report-summary-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         }
-
-        .report-period-caption {
-            width: 100%;
-            margin-left: 0;
+        @media (max-width: 850px) {
+            .report-filter-primary, .report-custom-range, .report-secondary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
-    }
-
-    @media (max-width: 600px) {
-        .reports-page .panel {
-            padding: 16px;
+        @media (max-width: 560px) {
+            .reports-workspace .panel { padding: 15px; }
+            .report-custom-range { grid-column: auto; }
+            .report-panel-heading { align-items: flex-start; }
+            .report-result-count { white-space: nowrap; }
         }
-
-        .report-summary-grid {
-            gap: 9px;
+        @media print {
+            .sidebar, .topbar, .page-head > div:last-child, .report-categories-panel,
+            .report-filter-panel, .report-clear-filters, .report-pagination { display: none !important; }
+            .reports-workspace { gap: 10px; }
+            .reports-workspace .panel, .report-stat { break-inside: avoid; box-shadow: none; }
+            .report-table-wrap { overflow: visible; }
+            .reports-workspace table.table { min-width: 0; font-size: 9px; }
         }
+    </style>
 
-        .report-stat {
-            min-height: 100px;
-            gap: 9px;
-            padding: 12px;
-        }
-
-        .report-stat-icon {
-            width: 32px;
-            height: 32px;
-            border-radius: 9px;
-        }
-
-        .report-stat-value {
-            font-size: 23px;
-        }
-
-        .report-reservation-overview,
-        .report-vendor-summary {
-            gap: 7px;
-        }
-
-        .report-overview-item {
-            padding: 10px;
-        }
-
-        .report-overview-item strong {
-            font-size: 20px;
-        }
-
-        .report-vendor-summary > div {
-            padding: 9px;
-        }
-
-        .report-vendor-summary strong {
-            font-size: 18px;
-        }
-
-        .report-panel-heading {
-            gap: 10px;
-        }
-    }
-
-    @media print {
-        body.app {
-            display: block;
-            background: #fff;
-        }
-
-        .sidebar,
-        .topbar,
-        .page-head > div:last-child {
-            display: none !important;
-        }
-
-        .main {
-            padding: 0;
-        }
-
-        .page-head {
-            margin: 0 0 14px;
-        }
-
-        .page-head h1 {
-            font-size: 21px;
-        }
-
-        .reports-page {
-            gap: 10px;
-        }
-
-        .reports-page .panel,
-        .report-stat {
-            border-color: #c9c9c1;
-            background: #fff;
-            box-shadow: none;
-            break-inside: avoid;
-        }
-
-        .report-period-panel {
-            background: #fff;
-        }
-
-        .report-date-field,
-        .report-mode-field {
-            display: none;
-        }
-
-        .report-period-caption {
-            width: auto;
-            margin: 0;
-        }
-
-        .report-table-wrap {
-            overflow: visible;
-        }
-
-        .reports-page table.table {
-            min-width: 0;
-            font-size: 9px;
-        }
-
-        .reports-page .table th,
-        .reports-page .table td {
-            padding: 6px;
-        }
-    }
-</style>
-
-<div class="reports-page">
-    <section class="panel report-period-panel">
-        <div class="report-panel-heading">
-            <div>
-                <h2>Reporting period</h2>
-                <p>Choose a date and report view to review market activity.</p>
+    <div class="reports-workspace">
+        <section class="panel report-categories-panel" aria-labelledby="report-categories-heading">
+            <div class="report-section-heading">
+                <div>
+                    <h2 id="report-categories-heading">Report categories</h2>
+                    <p>Choose a category to open its reporting workspace.</p>
+                </div>
             </div>
-            <span class="report-live-label">Live</span>
-        </div>
+            @include('admin.reports.partials.category-navigation', ['currentCategory' => 'overview'])
+        </section>
 
-        <form method="GET" action="{{ route('admin.reports.index') }}" class="report-period-form">
-            <label class="report-date-field">
-                <span>Reporting date</span>
-                <input type="date" name="date" value="{{ $date->toDateString() }}">
-            </label>
-
-            <div class="report-mode-field">
-                <span>View by</span>
-                <div class="seg" role="group" aria-label="Reporting period">
-                    <button
-                        type="submit"
-                        name="period"
-                        value="daily"
-                        class="btn btn-sm {{ $mode === 'daily' ? 'on btn-primary' : 'btn-soft' }}"
-                        @if ($mode === 'daily') aria-pressed="true" @else aria-pressed="false" @endif
-                    >
-                        Daily
-                    </button>
-                    <button
-                        type="submit"
-                        name="period"
-                        value="monthly"
-                        class="btn btn-sm {{ $mode === 'monthly' ? 'on btn-primary' : 'btn-soft' }}"
-                        @if ($mode === 'monthly') aria-pressed="true" @else aria-pressed="false" @endif
-                    >
-                        Monthly
-                    </button>
+        <section class="panel report-filter-panel" aria-labelledby="report-filters-heading">
+            <div class="report-section-heading">
+                <div>
+                    <h2 id="report-filters-heading">Reporting workspace</h2>
+                    <p>Choose a date range and apply optional filters to the detail tables.</p>
                 </div>
             </div>
 
-            <p class="report-period-caption">
-                Showing <strong>{{ $mode }}</strong> report for <strong>{{ $label }}</strong>
-            </p>
-        </form>
-    </section>
+            <form id="report-filter-form" class="report-filter-form" method="GET" action="{{ route('admin.reports.index') }}">
+                <div class="report-filter-primary">
+                    <label class="filter-field">
+                        <span>Date range</span>
+                        <select id="report-period" name="period">
+                            @foreach ($periodLabels as $value => $label)
+                                <option value="{{ $value }}" @selected($period === $value)>{{ $label }}</option>
+                            @endforeach
+                        </select>
+                    </label>
 
-    <section class="report-summary-grid" aria-label="Vendor summary">
-        <article class="report-stat">
-            <span class="report-stat-icon">@include('partials.icon', ['name' => 'users'])</span>
-            <div>
-                <span class="report-stat-label">Total vendors</span>
-                <strong class="report-stat-value">{{ $totalVendors }}</strong>
-                <span class="report-stat-note">Registered in the market</span>
-            </div>
-        </article>
+                    <label class="filter-field" id="report-anchor-date" @if ($period === 'custom') hidden @endif>
+                        <span>Reference date</span>
+                        <input type="date" name="date" value="{{ old('date', $date) }}" @if ($period === 'custom') disabled @endif>
+                    </label>
 
-        <article class="report-stat">
-            <span class="report-stat-icon">@include('partials.icon', ['name' => 'user-check'])</span>
-            <div>
-                <span class="report-stat-label">Active vendors</span>
-                <strong class="report-stat-value">{{ $activeVendors }}</strong>
-                <span class="report-stat-note">Currently operating</span>
-            </div>
-        </article>
+                    <div class="report-custom-range" id="report-custom-range" @if ($period !== 'custom') hidden @endif>
+                        <label class="filter-field">
+                            <span>Start date</span>
+                            <input type="date" name="date_from" value="{{ old('date_from', $period === 'custom' ? $dateFrom : '') }}" @if ($period !== 'custom') disabled @endif>
+                            @error('date_from') <small class="report-error">{{ $message }}</small> @enderror
+                        </label>
+                        <label class="filter-field">
+                            <span>End date</span>
+                            <input type="date" name="date_to" value="{{ old('date_to', $period === 'custom' ? $dateTo : '') }}" @if ($period !== 'custom') disabled @endif>
+                            @error('date_to') <small class="report-error">{{ $message }}</small> @enderror
+                        </label>
+                    </div>
 
-        <article class="report-stat">
-            <span class="report-stat-icon">@include('partials.icon', ['name' => 'clock'])</span>
-            <div>
-                <span class="report-stat-label">Pending vendors</span>
-                <strong class="report-stat-value">{{ $pendingVendors }}</strong>
-                <span class="report-stat-note">Awaiting activation</span>
-            </div>
-        </article>
+                    <label class="filter-field">
+                        <span>Search reservations and vendors</span>
+                        <input type="search" name="search" maxlength="100" value="{{ $search }}" placeholder="Name, business, or reservation ID">
+                    </label>
+                </div>
 
-        <article class="report-stat">
-            <span class="report-stat-icon">@include('partials.icon', ['name' => 'users'])</span>
-            <div>
-                <span class="report-stat-label">Inactive vendors</span>
-                <strong class="report-stat-value">{{ $inactiveVendors }}</strong>
-                <span class="report-stat-note">Records retained</span>
-            </div>
-        </article>
-    </section>
+                <details class="report-more-filters" @if ($hasSecondaryFilters) open @endif>
+                    <summary>
+                        More filters
+                        @if ($hasSecondaryFilters)
+                            <span class="report-category-state">Active</span>
+                        @endif
+                    </summary>
+                    <div class="report-secondary-grid">
+                        <label class="filter-field">
+                            <span>Reservation status</span>
+                            <select name="status">
+                                <option value="">All reservation statuses</option>
+                                @foreach (\App\Models\Reservation::STATUSES as $status)
+                                    <option value="{{ $status }}" @selected($selectedStatus === $status)>{{ $status }}</option>
+                                @endforeach
+                            </select>
+                        </label>
+                        <label class="filter-field">
+                            <span>Vendor</span>
+                            <select name="vendor_id">
+                                <option value="">All vendors</option>
+                                @foreach ($vendorOptions as $vendorOption)
+                                    <option value="{{ $vendorOption->vendor_id }}" @selected((string) $selectedVendorId === (string) $vendorOption->vendor_id)>
+                                        {{ $vendorOption->full_name }}
+                                    </option>
+                                @endforeach
+                            </select>
+                        </label>
+                        <label class="filter-field">
+                            <span>Sort reservations by</span>
+                            <select name="sort">
+                                <option value="reservation_date" @selected($sort === 'reservation_date')>Reservation date</option>
+                                <option value="reservation_id" @selected($sort === 'reservation_id')>Reservation number</option>
+                                <option value="reservation_status" @selected($sort === 'reservation_status')>Status</option>
+                            </select>
+                        </label>
+                        <label class="filter-field">
+                            <span>Sort order</span>
+                            <select name="direction">
+                                <option value="asc" @selected($direction === 'asc')>Ascending</option>
+                                <option value="desc" @selected($direction === 'desc')>Descending</option>
+                            </select>
+                        </label>
+                    </div>
+                </details>
 
-    <section class="panel report-table-panel">
-        <div class="report-panel-heading">
-            <div>
-                <h2>Stall reservations</h2>
-                <p>Reservation activity for the selected reporting period.</p>
+                <div class="report-filter-actions">
+                    <button class="btn btn-primary btn-sm" type="submit">Apply filters</button>
+                    @if ($hasFilters)
+                        <a class="btn btn-soft btn-sm" href="{{ route('admin.reports.index') }}">Clear filters</a>
+                    @endif
+                </div>
+            </form>
+        </section>
+
+        <section class="report-filter-summary" aria-live="polite">
+            <div class="report-filter-summary-top">
+                <strong>{{ $periodLabels[$period] }}: {{ $rangeLabel }}</strong>
+                <span>Dates interpreted in {{ $timezone }}.</span>
             </div>
-            <span class="report-live-label">Live</span>
+            <div class="report-filter-chips" aria-label="Active report filters">
+                <span class="report-filter-chip">{{ $periodLabels[$period] }} · {{ $rangeLabel }}</span>
+                @if ($search !== '')
+                    <span class="report-filter-chip">Search: {{ $search }}</span>
+                @endif
+                @if ($selectedStatus)
+                    <span class="report-filter-chip">Status: {{ $selectedStatus }}</span>
+                @endif
+                @if ($selectedVendor)
+                    <span class="report-filter-chip">Vendor: {{ $selectedVendor->full_name }}</span>
+                @endif
+                @if ($sort !== 'reservation_date' || $direction !== 'asc')
+                    <span class="report-filter-chip">Sort: {{ \Illuminate\Support\Str::headline($sort) }} ({{ $direction }})</span>
+                @endif
+            </div>
+        </section>
+
+        <section class="report-summary-grid" aria-label="Report summary">
+            <article class="report-stat">
+                <span class="report-stat-label">Reservations in period</span>
+                <strong class="report-stat-value">{{ number_format($metrics['reservations']['total']) }}</strong>
+                <span class="report-stat-note">Based on reservation date; status counts are current.</span>
+            </article>
+            <article class="report-stat">
+                <span class="report-stat-label">Rental payments collected</span>
+                <strong class="report-stat-value">₱{{ number_format($metrics['collected'], 2) }}</strong>
+                <span class="report-stat-note">Payment date; Paid and Recorded, including partial payments. Additional charges are separate.</span>
+            </article>
+            <article class="report-stat">
+                <span class="report-stat-label">Active stall inventory</span>
+                <strong class="report-stat-value">{{ number_format($metrics['active_stalls']) }}</strong>
+                <span class="report-stat-note">Current non-archived inventory.</span>
+            </article>
+            <article class="report-stat">
+                <span class="report-stat-label">Archived stalls</span>
+                <strong class="report-stat-value">{{ number_format($metrics['archived_stalls']) }}</strong>
+                <span class="report-stat-note">Shown separately; excluded from active inventory.</span>
+            </article>
+            <article class="report-stat">
+                <span class="report-stat-label">Current scheduled balance</span>
+                <strong class="report-stat-value">₱{{ number_format($metrics['current_installment_outstanding'], 2) }}</strong>
+                <span class="report-stat-note">Outstanding installments for confirmed/completed reservations as of {{ now($timezone)->format('M j, Y') }}; not historical.</span>
+            </article>
+        </section>
+
+        <div class="report-definition-note" role="note">
+            Overview uses <strong>reservation date</strong> for reservations and <strong>payment date</strong> for collections.
+            Request submission and approval/review dates are not mixed into these totals. Vendor status, inventory,
+            occupied/assigned stalls, and the scheduled balance are current snapshots, not historical values for the selected range.
+            The seven-calendar-day delinquency rule is unchanged; detailed delinquency reporting is planned for its category.
         </div>
 
-        <div class="report-reservation-overview">
-            <div class="report-overview-item">
-                <span>Total reservations</span>
-                <strong>{{ $reservations->count() }}</strong>
+        <section class="panel" aria-labelledby="reservation-report-heading">
+            <div class="report-panel-heading">
+                <div>
+                    <h2 id="reservation-report-heading">Reservation records</h2>
+                    <p>Filtered by reservation date. Shared multi-stall reservations appear once.</p>
+                </div>
+                <span class="report-result-count">{{ number_format($reservations->total()) }} results</span>
             </div>
-            <div class="report-overview-item">
-                <span>Confirmed</span>
-                <strong>{{ $confirmed }}</strong>
-            </div>
-            <div class="report-overview-item">
-                <span>Pending</span>
-                <strong>{{ $pending }}</strong>
-            </div>
-        </div>
 
-        <div class="report-period-totals">
-            <span>Cancelled: <strong>{{ $cancelled }}</strong></span>
-            <span>Payments collected in period: <strong>₱{{ number_format($collected, 2) }}</strong></span>
-        </div>
-    </section>
-
-    <section class="panel report-table-panel">
-        <div class="report-panel-heading">
-            <div>
-                <h2>Reservation records</h2>
-                <p>Vendor, stall, date, and status details.</p>
+            <div class="report-status-summary" aria-label="Reservation statuses in selected period">
+                <span>Total: <strong>{{ number_format($metrics['reservations']['total']) }}</strong></span>
+                <span>Confirmed: <strong>{{ number_format($metrics['reservations']['confirmed']) }}</strong></span>
+                <span>Pending: <strong>{{ number_format($metrics['reservations']['pending']) }}</strong></span>
+                <span>Cancelled: <strong>{{ number_format($metrics['reservations']['cancelled']) }}</strong></span>
+                <span>Completed: <strong>{{ number_format($metrics['reservations']['completed']) }}</strong></span>
             </div>
-            <span class="report-live-label">Live</span>
-        </div>
 
-        <div class="report-table-wrap">
-            <table class="table">
-                <thead>
-                    <tr>
-                        <th>Reservation</th>
-                        <th>Date</th>
-                        <th>Status</th>
-                        <th>Vendor</th>
-                        <th>Stalls</th>
-                    </tr>
-                </thead>
-                <tbody>
-                @forelse ($reservations as $r)
-                    <tr>
-                        <td class="report-table-primary">{{ $r->code }}</td>
-                        <td>{{ $r->reservation_date->format('M d') }}</td>
-                        <td>
-                            <span class="pill plain {{ $pillFor[$r->reservation_status] ?? '' }}">
-                                {{ $r->reservation_status }}
-                            </span>
-                        </td>
-                        <td>{{ $r->vendor->full_name }}</td>
-                        <td class="report-stall-list">
-                            @forelse ($r->stalls as $stall)
-                                <span>{{ $stall->stall_number }}</span>@if (!$loop->last), @endif
-                            @empty
-                                —
-                            @endforelse
-                        </td>
-                    </tr>
-                @empty
-                    <tr>
-                        <td colspan="5" class="empty">No reservations in this period.</td>
-                    </tr>
-                @endforelse
-                </tbody>
-            </table>
-        </div>
-    </section>
+            <div class="report-table-wrap" style="margin-top: 12px">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th scope="col" aria-sort="{{ $sort === 'reservation_id' ? ($direction === 'asc' ? 'ascending' : 'descending') : 'none' }}">
+                                <a class="report-sort-link" href="{{ route('admin.reports.index', array_merge(request()->query(), ['sort' => 'reservation_id', 'direction' => $reservationIdDirection, 'reservation_page' => 1])) }}">
+                                    Reservation <span class="report-sort-indicator" aria-hidden="true">{{ $sort === 'reservation_id' ? ($direction === 'asc' ? '↑' : '↓') : '↕' }}</span>
+                                </a>
+                            </th>
+                            <th scope="col" aria-sort="{{ $sort === 'reservation_date' ? ($direction === 'asc' ? 'ascending' : 'descending') : 'none' }}">
+                                <a class="report-sort-link" href="{{ route('admin.reports.index', array_merge(request()->query(), ['sort' => 'reservation_date', 'direction' => $reservationDateDirection, 'reservation_page' => 1])) }}">
+                                    Reservation date <span class="report-sort-indicator" aria-hidden="true">{{ $sort === 'reservation_date' ? ($direction === 'asc' ? '↑' : '↓') : '↕' }}</span>
+                                </a>
+                            </th>
+                            <th scope="col" aria-sort="{{ $sort === 'reservation_status' ? ($direction === 'asc' ? 'ascending' : 'descending') : 'none' }}">
+                                <a class="report-sort-link" href="{{ route('admin.reports.index', array_merge(request()->query(), ['sort' => 'reservation_status', 'direction' => $reservationStatusDirection, 'reservation_page' => 1])) }}">
+                                    Status <span class="report-sort-indicator" aria-hidden="true">{{ $sort === 'reservation_status' ? ($direction === 'asc' ? '↑' : '↓') : '↕' }}</span>
+                                </a>
+                            </th>
+                            <th scope="col">Vendor</th>
+                            <th scope="col">Stalls</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @forelse ($reservations as $reservation)
+                            <tr>
+                                <td class="report-table-primary">{{ $reservation->code }}</td>
+                                <td>{{ $reservation->reservation_date?->format('M j, Y') ?? 'Not recorded' }}</td>
+                                <td>
+                                    <span class="pill plain {{ ['Confirmed' => 'pill-green', 'Pending' => 'pill-yellow', 'Cancelled' => 'pill-gray', 'Completed' => 'pill-gray'][$reservation->reservation_status] ?? '' }}">
+                                        {{ $reservation->reservation_status }}
+                                    </span>
+                                </td>
+                                <td>{{ $reservation->vendor?->full_name ?? 'Not recorded' }}</td>
+                                <td>
+                                    @forelse ($reservation->stalls as $stall)
+                                        {{ $stall->stall_number }}@if (! $loop->last), @endif
+                                    @empty
+                                        —
+                                    @endforelse
+                                </td>
+                            </tr>
+                        @empty
+                            <tr>
+                                <td class="report-empty" colspan="5">No reservation records match the selected date range and filters.</td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+            <div class="report-pagination">
+                {{ $reservations->links('vendor.pagination.stallspace', ['recordLabel' => 'reservations', 'ariaLabel' => 'Reservation report pages']) }}
+            </div>
+        </section>
 
-    <section class="panel report-table-panel">
-        <div class="report-panel-heading">
-            <div>
-                <h2>Vendor records</h2>
-                <p>Current vendor activity and assigned stalls.</p>
+        <section class="panel" aria-labelledby="vendor-snapshot-heading">
+            <div class="report-panel-heading">
+                <div>
+                    <h2 id="vendor-snapshot-heading">Current vendor snapshot</h2>
+                    <p>Current records and assignments; not filtered by the selected reporting dates. Document contents are not displayed.</p>
+                </div>
+                <span class="report-result-count">{{ number_format($vendors->total()) }} results</span>
             </div>
-            <span class="report-live-label">Live</span>
-        </div>
 
-        <div class="report-vendor-summary">
-            <div>
-                <small>Active vendors</small>
-                <strong>{{ $activeVendors }}</strong>
+            <div class="report-vendor-summary" aria-label="Current vendor status totals">
+                <span>Total: <strong>{{ number_format($metrics['vendors']['total']) }}</strong></span>
+                <span>Active: <strong>{{ number_format($metrics['vendors']['active']) }}</strong></span>
+                <span>Pending: <strong>{{ number_format($metrics['vendors']['pending']) }}</strong></span>
+                <span>Inactive: <strong>{{ number_format($metrics['vendors']['inactive']) }}</strong></span>
+                <span>Stalls linked to confirmed reservations: <strong>{{ number_format($metrics['assigned_stalls']) }}</strong></span>
+                <span>Currently occupied: <strong>{{ number_format($metrics['occupied_stalls']) }}</strong></span>
             </div>
-            <div>
-                <small>Assigned stalls</small>
-                <strong>{{ $assignedStalls }}</strong>
-            </div>
-            <div>
-                <small>Pending records</small>
-                <strong>{{ $pendingVendors }}</strong>
-            </div>
-        </div>
 
-        <div class="report-table-wrap">
-            <table class="table">
-                <thead>
-                    <tr>
-                        <th>Vendor</th>
-                        <th>Business</th>
-                        <th>Status</th>
-                        <th>Stalls</th>
-                    </tr>
-                </thead>
-                <tbody>
-                @foreach ($vendors as $v)
-                    <tr>
-                        <td class="report-table-primary">{{ $v->full_name }}</td>
-                        <td>{{ $v->business_name }}</td>
-                        <td>
-                            <span class="pill plain {{ $vPill[$v->status] ?? '' }}">
-                                {{ $v->status }}
-                            </span>
-                        </td>
-                        <td class="report-stall-list">
-                            @forelse ($v->currentReservation?->stalls ?? [] as $stall)
-                                <span>{{ $stall->stall_number }}</span>@if (!$loop->last), @endif
-                            @empty
-                                —
-                            @endforelse
-                        </td>
-                    </tr>
-                @endforeach
-                </tbody>
-            </table>
-        </div>
-    </section>
-</div>
+            <div class="report-table-wrap" style="margin-top: 12px">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Vendor</th>
+                            <th scope="col">Business</th>
+                            <th scope="col">Current status</th>
+                            <th scope="col">Current reservation stalls</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @forelse ($vendors as $vendor)
+                            <tr>
+                                <td class="report-table-primary">{{ $vendor->full_name }}</td>
+                                <td>{{ $vendor->business_name ?: 'Not recorded' }}</td>
+                                <td>
+                                    <span class="pill plain {{ ['Active' => 'pill-green', 'Pending' => 'pill-yellow', 'Inactive' => 'pill-gray'][$vendor->status] ?? '' }}">
+                                        {{ $vendor->status }}
+                                    </span>
+                                </td>
+                                <td>
+                                    @forelse ($vendor->currentReservation?->stalls ?? [] as $stall)
+                                        {{ $stall->stall_number }}@if (! $loop->last), @endif
+                                    @empty
+                                        —
+                                    @endforelse
+                                </td>
+                            </tr>
+                        @empty
+                            <tr>
+                                <td class="report-empty" colspan="4">No vendor records match this search.</td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+            <div class="report-pagination">
+                {{ $vendors->links('vendor.pagination.stallspace', ['recordLabel' => 'vendors', 'ariaLabel' => 'Vendor snapshot pages']) }}
+            </div>
+        </section>
+    </div>
+
+    <script>
+        (() => {
+            const period = document.getElementById('report-period');
+            const anchorDate = document.getElementById('report-anchor-date');
+            const customRange = document.getElementById('report-custom-range');
+
+            if (!period || !anchorDate || !customRange) {
+                return;
+            }
+
+            const updateDateFields = () => {
+                const custom = period.value === 'custom';
+                anchorDate.hidden = custom;
+                anchorDate.querySelector('input').disabled = custom;
+                customRange.hidden = !custom;
+                customRange.querySelectorAll('input').forEach((input) => {
+                    input.disabled = !custom;
+                    input.required = custom;
+                });
+            };
+
+            period.addEventListener('change', updateDateFields);
+            updateDateFields();
+        })();
+    </script>
 @endsection

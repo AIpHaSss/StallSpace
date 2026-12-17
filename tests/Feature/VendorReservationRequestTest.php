@@ -112,6 +112,7 @@ class VendorReservationRequestTest extends TestCase
             $table->unsignedInteger('rental_months')->default(1);
             $table->decimal('total_amount', 10, 2)->default(0);
             $table->string('reservation_status', 30)->default('Pending');
+            $table->string('contract_finalization_status')->nullable();
             $table->text('remarks')->nullable();
         });
 
@@ -336,14 +337,14 @@ class VendorReservationRequestTest extends TestCase
             ->assertDontSee('vendor-available-stalls', false)
             ->assertDontSee('vendor-stall-option', false)
             ->assertSee('id="vendor-stall-information-modal"', false)
-            ->assertSee('id="vendor-stall-modal-confirm"', false)
-            ->assertSee('openStallModal(catalogByMapId.get(element.id) || null, element)', false)
-            ->assertSee('selector.add(stallId)', false)
+            ->assertSee('window.StallSpaceBindVendorStallMap(map, activateMapStall)', false)
+            ->assertSee('selector.toggle(stallId)', false)
+            ->assertSee('selectStallFromMap(stall, element)', false)
             ->assertSee('selector.remove(stall.stall_id)', false)
             ->assertSee("input.name = 'stall_ids[]';", false)
             ->assertSee('catalogById.get(pendingStallId)?.stall_status', false)
             ->assertSeeText('Your Selected Stalls')
-            ->assertSeeText('Confirm Selection')
+            ->assertSeeText('Click an available stall to select it.')
             ->assertDontSeeText('Page 1 of 1')
             ->assertViewHas('initialStalls', fn ($stalls): bool => $stalls->count() === 11)
             ->assertViewHas('stallCatalog', function ($catalog) use ($stallIds): bool {
@@ -538,6 +539,7 @@ class VendorReservationRequestTest extends TestCase
             $this->asEmailVendor($vendorId)
                 ->get(route('vendor.reservations.create'))
                 ->assertOk()
+                ->assertSeeText('Your current stall commitments: 0 of 2 distinct stalls.')
                 ->assertSeeText('Admin must approve every required document')
                 ->assertDontSee('id="vendor-reservation-map"', false)
                 ->assertDontSee('name="stall_ids[]"', false);
@@ -995,18 +997,242 @@ class VendorReservationRequestTest extends TestCase
         $this->assertSame('Pending', DB::table('reservation_requests')->where('request_id', $requestId)->value('request_status'));
     }
 
-    public function test_vendor_cannot_exceed_two_overlapping_stalls_across_existing_requests(): void
+    public function test_vendor_cannot_exceed_two_distinct_stalls_after_one_pending_two_stall_request(): void
     {
         [$vendorId, $staffId] = $this->createVendor();
         $firstStall = $this->createStall($staffId, 'I-01');
         $secondStall = $this->createStall($staffId, 'I-02');
         $thirdStall = $this->createStall($staffId, 'I-03');
-        $this->createVendorRequest($vendorId, $firstStall, 'Pending');
-        $this->createVendorRequest($vendorId, $secondStall, 'Pending');
+        $requestId = $this->createVendorRequest($vendorId, $firstStall, 'Pending');
+        $this->addStallToVendorRequest($requestId, $secondStall);
 
         $this->asEmailVendor($vendorId)
             ->post(route('vendor.reservations.store'), $this->validPayload(['stall_ids' => [$thirdStall]]))
             ->assertSessionHasErrors('stall_ids');
+    }
+
+    public function test_request_page_displays_the_vendors_current_global_stall_commitment_count(): void
+    {
+        [$vendorId, $staffId] = $this->createVendor();
+        $firstStall = $this->createStall($staffId, 'J-01');
+        $secondStall = $this->createStall($staffId, 'J-02');
+        $this->createVendorRequest($vendorId, $firstStall, 'Pending');
+
+        $this->asEmailVendor($vendorId)
+            ->get(route('vendor.reservations.create'))
+            ->assertOk()
+            ->assertSeeText('Your current stall commitments: 1 of 2 distinct stalls.')
+            ->assertSee('data-current-commitments="1"', false)
+            ->assertSee('data-commitment-limit="2"', false);
+
+        $this->createVendorRequest($vendorId, $secondStall, 'Pending');
+
+        $this->asEmailVendor($vendorId)
+            ->get(route('vendor.reservations.create'))
+            ->assertOk()
+            ->assertSeeText('Your current stall commitments: 2 of 2 distinct stalls.')
+            ->assertSeeText('cannot add another distinct stall');
+    }
+
+    public function test_approved_requests_without_converted_reservations_consume_the_global_stall_limit(): void
+    {
+        [$vendorId, $staffId] = $this->createVendor();
+        $firstStall = $this->createStall($staffId, 'K-01');
+        $secondStall = $this->createStall($staffId, 'K-02');
+        $thirdStall = $this->createStall($staffId, 'K-03');
+        $requestId = $this->createVendorRequest($vendorId, $firstStall, 'Approved');
+        $this->addStallToVendorRequest($requestId, $secondStall);
+
+        $this->asEmailVendor($vendorId)
+            ->post(route('vendor.reservations.store'), $this->validPayload(['stall_ids' => [$thirdStall]]))
+            ->assertSessionHasErrors('stall_ids');
+    }
+
+    public function test_current_confirmed_and_finalized_rentals_consume_the_global_stall_limit(): void
+    {
+        [$vendorId, $staffId] = $this->createVendor();
+        $firstStall = $this->createStall($staffId, 'L-01');
+        $secondStall = $this->createStall($staffId, 'L-02');
+        $thirdStall = $this->createStall($staffId, 'L-03');
+        $this->createReservation($vendorId, $staffId, $firstStall, 'Confirmed');
+        $this->createReservation(
+            $vendorId,
+            $staffId,
+            $secondStall,
+            'Completed',
+            'Finalized'
+        );
+
+        $this->asEmailVendor($vendorId)
+            ->post(route('vendor.reservations.store'), $this->validPayload(['stall_ids' => [$thirdStall]]))
+            ->assertSessionHasErrors('stall_ids');
+    }
+
+    public function test_one_existing_qualifying_stall_allows_one_additional_stall(): void
+    {
+        Mail::fake();
+        [$vendorId, $staffId] = $this->createVendor();
+        $existingStall = $this->createStall($staffId, 'M-01');
+        $additionalStall = $this->createStall($staffId, 'M-02');
+        $this->createVendorRequest($vendorId, $existingStall, 'Pending');
+
+        $this->asEmailVendor($vendorId)
+            ->post(route('vendor.reservations.store'), $this->validPayload(['stall_ids' => [$additionalStall]]))
+            ->assertRedirect(route('vendor.reservations.index'))
+            ->assertSessionHasNoErrors();
+
+        $this->assertCount(
+            2,
+            app(\App\Services\ReservationAvailability::class)
+                ->vendorCommittedStallIds($vendorId)
+        );
+    }
+
+    public function test_one_existing_qualifying_stall_cannot_add_two_more_stalls(): void
+    {
+        [$vendorId, $staffId] = $this->createVendor();
+        $existingStall = $this->createStall($staffId, 'N-01');
+        $firstAdditionalStall = $this->createStall($staffId, 'N-02');
+        $secondAdditionalStall = $this->createStall($staffId, 'N-03');
+        $this->createVendorRequest($vendorId, $existingStall, 'Pending');
+
+        $this->asEmailVendor($vendorId)
+            ->post(route('vendor.reservations.store'), $this->validPayload([
+                'stall_ids' => [$firstAdditionalStall, $secondAdditionalStall],
+            ]))
+            ->assertSessionHasErrors('stall_ids');
+    }
+
+    public function test_rejected_requests_do_not_consume_the_global_stall_allowance(): void
+    {
+        Mail::fake();
+        [$vendorId, $staffId] = $this->createVendor();
+        $this->createVendorRequest($vendorId, $this->createStall($staffId, 'O-01'), 'Rejected');
+        $this->createVendorRequest($vendorId, $this->createStall($staffId, 'O-02'), 'Rejected');
+        $firstStall = $this->createStall($staffId, 'O-03');
+        $secondStall = $this->createStall($staffId, 'O-04');
+
+        $this->asEmailVendor($vendorId)
+            ->post(route('vendor.reservations.store'), $this->validPayload([
+                'stall_ids' => [$firstStall, $secondStall],
+            ]))
+            ->assertRedirect(route('vendor.reservations.index'))
+            ->assertSessionHasNoErrors();
+    }
+
+    public function test_cancelled_reservation_for_an_approved_request_does_not_consume_the_global_allowance(): void
+    {
+        Mail::fake();
+        [$vendorId, $staffId] = $this->createVendor();
+        $cancelledStall = $this->createStall($staffId, 'P-01');
+        $requestId = $this->createVendorRequest($vendorId, $cancelledStall, 'Approved');
+        $reservationId = $this->createReservation(
+            $vendorId,
+            $staffId,
+            $cancelledStall,
+            'Cancelled'
+        );
+        DB::table('reservation_requests')
+            ->where('request_id', $requestId)
+            ->update(['reservation_id' => $reservationId]);
+        $firstStall = $this->createStall($staffId, 'P-02');
+        $secondStall = $this->createStall($staffId, 'P-03');
+
+        $this->asEmailVendor($vendorId)
+            ->post(route('vendor.reservations.store'), $this->validPayload([
+                'stall_ids' => [$firstStall, $secondStall],
+            ]))
+            ->assertRedirect(route('vendor.reservations.index'))
+            ->assertSessionHasNoErrors();
+    }
+
+    public function test_approved_request_and_its_reservation_count_the_same_stall_once(): void
+    {
+        Mail::fake();
+        [$vendorId, $staffId] = $this->createVendor();
+        $existingStall = $this->createStall($staffId, 'Q-01');
+        $requestId = $this->createVendorRequest($vendorId, $existingStall, 'Approved');
+        $reservationId = $this->createReservation(
+            $vendorId,
+            $staffId,
+            $existingStall,
+            'Confirmed'
+        );
+        DB::table('reservation_requests')
+            ->where('request_id', $requestId)
+            ->update(['reservation_id' => $reservationId]);
+        $additionalStall = $this->createStall($staffId, 'Q-02');
+
+        $this->asEmailVendor($vendorId)
+            ->post(route('vendor.reservations.store'), $this->validPayload([
+                'stall_ids' => [$additionalStall],
+            ]))
+            ->assertRedirect(route('vendor.reservations.index'))
+            ->assertSessionHasNoErrors();
+
+        $this->assertCount(
+            2,
+            app(\App\Services\ReservationAvailability::class)
+                ->vendorCommittedStallIds($vendorId)
+        );
+    }
+
+    public function test_direct_http_submission_cannot_bypass_the_global_stall_limit(): void
+    {
+        [$vendorId, $staffId] = $this->createVendor();
+        $this->createVendorRequest($vendorId, $this->createStall($staffId, 'R-01'), 'Pending');
+        $this->createVendorRequest($vendorId, $this->createStall($staffId, 'R-02'), 'Pending');
+        $thirdStall = $this->createStall($staffId, 'R-03');
+
+        $this->asEmailVendor($vendorId)
+            ->post('/my-reservation-requests', $this->validPayload(['stall_ids' => [$thirdStall]]))
+            ->assertSessionHasErrors('stall_ids');
+
+        $this->assertSame(2, DB::table('reservation_requests')
+            ->where('vendor_id', $vendorId)
+            ->count());
+    }
+
+    public function test_one_vendors_stall_limit_does_not_affect_another_vendor(): void
+    {
+        Mail::fake();
+        [$limitedVendorId, $staffId] = $this->createVendor();
+        [$otherVendorId] = $this->createVendor();
+        $this->createVendorRequest($limitedVendorId, $this->createStall($staffId, 'S-01'), 'Pending');
+        $this->createVendorRequest($limitedVendorId, $this->createStall($staffId, 'S-02'), 'Pending');
+        $otherVendorStallOne = $this->createStall($staffId, 'S-03');
+        $otherVendorStallTwo = $this->createStall($staffId, 'S-04');
+
+        $this->asEmailVendor($otherVendorId)
+            ->post(route('vendor.reservations.store'), $this->validPayload([
+                'stall_ids' => [$otherVendorStallOne, $otherVendorStallTwo],
+            ]))
+            ->assertRedirect(route('vendor.reservations.index'))
+            ->assertSessionHasNoErrors();
+    }
+
+    public function test_failed_limit_validation_does_not_change_rental_payment_history(): void
+    {
+        [$vendorId, $staffId] = $this->createVendor();
+        $firstStall = $this->createStall($staffId, 'T-01');
+        $secondStall = $this->createStall($staffId, 'T-02');
+        $reservationId = $this->createReservation($vendorId, $staffId, $firstStall, 'Confirmed');
+        $this->createReservation($vendorId, $staffId, $secondStall, 'Confirmed');
+        DB::table('payment')->insert([
+            'reservation_id' => $reservationId,
+            'amount' => 425.50,
+        ]);
+        $thirdStall = $this->createStall($staffId, 'T-03');
+
+        $this->asEmailVendor($vendorId)
+            ->post(route('vendor.reservations.store'), $this->validPayload(['stall_ids' => [$thirdStall]]))
+            ->assertSessionHasErrors('stall_ids');
+
+        $this->assertSame(1, DB::table('payment')->count());
+        $this->assertEquals(
+            425.50,
+            (float) DB::table('payment')->where('reservation_id', $reservationId)->value('amount')
+        );
     }
 
     private function createVendor(
@@ -1120,8 +1346,9 @@ class VendorReservationRequestTest extends TestCase
         int $vendorId,
         int $staffId,
         int $stallId,
-        string $status
-    ): void {
+        string $status,
+        ?string $contractFinalizationStatus = null
+    ): int {
         $dates = $this->defaultRentalDates();
         $reservationId = (int) DB::table('reservation')->insertGetId([
             'vendor_id' => $vendorId,
@@ -1133,6 +1360,7 @@ class VendorReservationRequestTest extends TestCase
             'rental_months' => 2,
             'total_amount' => 1000,
             'reservation_status' => $status,
+            'contract_finalization_status' => $contractFinalizationStatus,
         ]);
 
         DB::table('reservation_stall')->insert([
@@ -1143,6 +1371,8 @@ class VendorReservationRequestTest extends TestCase
             'rental_months' => 2,
             'rental_amount' => 1000,
         ]);
+
+        return $reservationId;
     }
 
     private function createVendorRequest(
@@ -1174,6 +1404,24 @@ class VendorReservationRequestTest extends TestCase
         ]);
 
         return $requestId;
+    }
+
+    private function addStallToVendorRequest(int $requestId, int $stallId): void
+    {
+        $dates = $this->defaultRentalDates();
+
+        DB::table('reservation_request_stall')->insert([
+            'request_id' => $requestId,
+            'stall_id' => $stallId,
+            'responsible_staff_id' => DB::table('stall')
+                ->where('stall_id', $stallId)
+                ->value('staff_id'),
+            'start_date' => $dates['start_date'],
+            'end_date' => $dates['end_date'],
+            'rental_months' => 2,
+            'monthly_rental_rate' => 1000,
+            'rental_amount' => 2000,
+        ]);
     }
 
     private function validPayload(array $overrides = []): array

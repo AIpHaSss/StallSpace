@@ -21,6 +21,7 @@ class MarketStaffVendorRequestsTest extends TestCase
         parent::setUp();
 
         config(['vendor_documents.required' => ['Business Permit']]);
+        config(['mail.from.name' => 'StallSpace System']);
 
         Schema::create('market_staff', function (Blueprint $table): void {
             $table->increments('staff_id');

@@ -26,6 +26,8 @@ class RentalPaymentNotificationsTest extends TestCase
     {
         parent::setUp();
 
+        config(['mail.from.name' => 'StallSpace System']);
+
         Carbon::setTestNow('2026-12-10 08:00:00');
 
         Schema::create('vendor', function (Blueprint $table): void {
@@ -167,6 +169,9 @@ class RentalPaymentNotificationsTest extends TestCase
             'migrations/2026_12_11_110000_create_delinquency_cases_table.php'
         );
         $delinquencyMigration->up();
+        Schema::table('delinquency_cases', function (Blueprint $table): void {
+            $table->integer('operational_staff_id')->nullable();
+        });
 
         Schema::create('system_settings', function (Blueprint $table): void {
             $table->string('setting_key')->primary();
@@ -1432,6 +1437,89 @@ class RentalPaymentNotificationsTest extends TestCase
         Mail::assertSent(
             RentalPaymentNotificationMail::class,
             fn (RentalPaymentNotificationMail $mail): bool => $mail->hasTo('verified.vendor@example.test')
+        );
+    }
+
+    public function test_automatic_delinquency_processing_never_adds_late_penalties(): void
+    {
+        Mail::fake();
+        $vendorId = $this->createVendorWithInstallments([
+            ['due_date' => '2026-12-03', 'amount_due' => 500, 'amount_paid' => 125],
+        ]);
+        $reservationId = (int) DB::table('reservation')
+            ->where('vendor_id', $vendorId)
+            ->value('reservation_id');
+        $installmentBefore = DB::table('installment_schedule_items as item')
+            ->join(
+                'installment_schedule as schedule',
+                'schedule.schedule_id',
+                '=',
+                'item.schedule_id'
+            )
+            ->where('schedule.reservation_id', $reservationId)
+            ->sole();
+        $amountDueBefore = (float) $installmentBefore->amount_due;
+        $amountPaidBefore = (float) $installmentBefore->amount_paid;
+        $principalOutstanding = max(
+            0,
+            round($amountDueBefore - $amountPaidBefore, 2)
+        );
+        $additionalChargesBefore = DB::table('additional_rental_charges')
+            ->where('reservation_id', $reservationId)
+            ->count();
+
+        $this->assertSame(500.0, $amountDueBefore);
+        $this->assertSame(125.0, $amountPaidBefore);
+        $this->assertSame(0, $additionalChargesBefore);
+        $this->assertSame(
+            0,
+            DB::table('delinquency_cases')
+                ->where('installment_id', $installmentBefore->installment_id)
+                ->count()
+        );
+
+        Carbon::setTestNow('2026-12-11 08:00:00');
+        Artisan::call('rental:send-payment-notifications');
+        Artisan::call('rental:send-payment-notifications');
+
+        $installmentAfter = DB::table('installment_schedule_items as item')
+            ->join(
+                'installment_schedule as schedule',
+                'schedule.schedule_id',
+                '=',
+                'item.schedule_id'
+            )
+            ->where('schedule.reservation_id', $reservationId)
+            ->sole();
+        $this->assertSame($amountDueBefore, (float) $installmentAfter->amount_due);
+        $this->assertSame($amountPaidBefore, (float) $installmentAfter->amount_paid);
+        $installmentModel = \App\Models\InstallmentScheduleItem::query()
+            ->findOrFail((int) $installmentAfter->installment_id);
+        $this->assertSame($principalOutstanding, $installmentModel->outstanding_balance);
+
+        $case = DB::table('delinquency_cases')
+            ->where('installment_id', $installmentAfter->installment_id)
+            ->sole();
+        $this->assertSame('Open', $case->case_status);
+        $this->assertSame(
+            $principalOutstanding,
+            (float) $case->outstanding_balance_at_creation
+        );
+        $this->assertSame(
+            $principalOutstanding,
+            (float) $case->current_outstanding_balance
+        );
+        $this->assertSame(
+            1,
+            DB::table('delinquency_cases')
+                ->where('installment_id', $installmentAfter->installment_id)
+                ->count()
+        );
+        $this->assertSame(
+            $additionalChargesBefore,
+            DB::table('additional_rental_charges')
+                ->where('reservation_id', $reservationId)
+                ->count()
         );
     }
 

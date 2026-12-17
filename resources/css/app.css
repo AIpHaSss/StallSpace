@@ -145,6 +145,101 @@ body.app { display: flex; min-height: 100vh; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .panel-head h3 { margin: 0; }
 
+/* Shared Reports category navigation */
+.operations-report,
+.payment-report,
+.reservation-report,
+.market-report,
+.vendor-report {
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+}
+.operations-report .panel,
+.payment-report .panel,
+.reservation-report .panel,
+.market-report .panel,
+.vendor-report .panel,
+.operations-grid,
+.operations-grid > .panel,
+.payment-grid,
+.payment-grid > .panel,
+.reservation-report-grid,
+.reservation-report-grid > .panel {
+    min-width: 0;
+}
+.report-category-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+.report-category {
+    min-width: 0;
+    height: 112px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--paper);
+    color: var(--forest);
+    text-decoration: none;
+    transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease, transform 150ms ease;
+}
+.report-category:hover {
+    border-color: var(--forest-2);
+    box-shadow: 0 4px 12px rgba(23, 59, 43, .07);
+    transform: translateY(-1px);
+}
+.report-category:focus-visible {
+    outline: 3px solid var(--forest);
+    outline-offset: 3px;
+}
+.report-category-current,
+.report-category-current:hover {
+    border-color: var(--forest);
+    box-shadow: inset 0 0 0 1px var(--forest);
+    background: var(--paper);
+}
+.report-category-title {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--forest);
+    font-size: 13px;
+    font-weight: 900;
+    line-height: 1.35;
+}
+.report-category-state {
+    flex: none;
+    padding: 3px 7px;
+    border-radius: 999px;
+    background: var(--green-soft);
+    color: var(--forest-2);
+    font-size: 9px;
+    font-weight: 800;
+    line-height: 1.2;
+    text-transform: uppercase;
+}
+.report-category-current .report-category-state {
+    background: var(--forest);
+    color: var(--color-on-primary);
+}
+.report-category p {
+    margin: 6px 0 0;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.5;
+}
+@media (max-width: 850px) {
+    .report-category-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+    .report-category-grid { grid-template-columns: 1fr; }
+    .report-category { height: auto; min-height: 92px; }
+}
+
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
 .stat { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
 .stat-top { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
@@ -2205,6 +2300,11 @@ body.app-vendor .vendor-selection-count {
     font-weight: 700;
 }
 
+body.app-vendor .vendor-stall-commitment {
+    margin: 8px 0;
+    color: var(--color-primary);
+}
+
 body.app-vendor .vendor-selected-stalls {
     display: grid;
     gap: 10px;
@@ -3104,14 +3204,26 @@ body.app-vendor .vendor-map-canvas [id^="GF-BLOCK-"][id*="-STALL-"].is-available
     stroke-width: 1.5px;
 }
 
+body.app-vendor .vendor-map-canvas [id^="GF-BLOCK-"][id*="-STALL-"].is-selection-locked {
+    cursor: not-allowed;
+}
+
 body.app-vendor .vendor-map-canvas [id^="GF-BLOCK-"][id*="-STALL-"].is-available:hover {
     fill: var(--color-success-background);
+}
+
+body.app-vendor .vendor-map-canvas rect[id^="GF-BLOCK-"][id*="-STALL-"] + path {
+    pointer-events: none;
 }
 
 body.app-vendor .vendor-map-canvas [id^="GF-BLOCK-"][id*="-STALL-"].is-selected {
     fill: var(--color-on-primary-muted);
     stroke: var(--color-primary);
     stroke-width: 3px;
+}
+
+body.app-vendor .vendor-map-canvas [id^="GF-BLOCK-"][id*="-STALL-"].is-selected:hover {
+    fill: var(--color-on-primary-muted);
 }
 
 body.app-vendor .vendor-map-canvas [id^="GF-BLOCK-"][id*="-STALL-"].is-unavailable {
@@ -3124,7 +3236,7 @@ body.app-vendor .vendor-map-canvas .vendor-stall-number {
 }
 
 body.app-vendor .vendor-map-canvas .vendor-stall-number.is-unavailable {
-    display: none;
+    opacity: .65;
 }
 
 body.app-vendor .vendor-selection-count {

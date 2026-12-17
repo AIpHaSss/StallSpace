@@ -14,6 +14,15 @@
         </div>
     @endif
 
+    <div class="alert alert-info vendor-stall-commitment" role="status">
+        <strong>Your current stall commitments: {{ count($committedStallIds) }} of 2 distinct stalls.</strong>
+        @if (count($committedStallIds) >= 2)
+            <p>You have reached the two-stall limit and cannot add another distinct stall. A stall already in your commitments may be selected again if available for the requested dates.</p>
+        @else
+            <p>You may request up to {{ 2 - count($committedStallIds) }} additional distinct stall{{ 2 - count($committedStallIds) === 1 ? '' : 's' }}.</p>
+        @endif
+    </div>
+
     @if ($blockers !== [])
         <div class="alert alert-info" role="status">
             <strong>Reservation access is not available yet.</strong>
@@ -57,13 +66,17 @@
                 </div>
             </section>
 
-            <section class="panel">
+            <section
+                class="panel"
+                data-current-commitments="{{ count($committedStallIds) }}"
+                data-commitment-limit="2"
+            >
                 <h3>Choose available stalls</h3>
-                <p class="hint">Select one or two distinct stalls available across the market. Availability is date-specific and will be checked again when you submit.</p>
+                <p class="hint">Select stalls that are available across the market. Availability and your vendor-wide two-stall limit will be checked again when you submit.</p>
                 <div class="vendor-map-layout">
                     <figure class="vendor-map-figure">
                         <figcaption id="vendor-map-help">
-                            Choose an available stall on the map to review its details before confirming.
+                            Click an available stall to select it. Click a selected stall again, or use Remove below, to deselect it.
                         </figcaption>
                         <ul class="vendor-map-legend" aria-label="Map availability legend">
                             <li><span class="vendor-map-key vendor-map-key--available"></span>Available</li>
@@ -96,8 +109,8 @@
 
             <section id="vendor-selected-stalls-section" class="panel vendor-selected-stalls-section" tabindex="-1">
                 <h3>Your Selected Stalls</h3>
-                <p id="vendor-stall-selection-count" class="vendor-selection-count" aria-live="polite">0 of 2 selected</p>
-                <p id="vendor-selected-stalls-empty" class="hint">No stalls selected yet. Choose up to two stalls and confirm them to add them here.</p>
+                <p id="vendor-stall-selection-count" class="vendor-selection-count" aria-live="polite">0 additional stalls selected; 0 of 2 distinct stalls after selection</p>
+                <p id="vendor-selected-stalls-empty" class="hint">No stalls selected yet. Click available stalls on the map to add them here.</p>
                 <div id="vendor-selected-stalls" class="vendor-selected-stalls" aria-live="polite"></div>
 
                 <div class="vendor-estimate-summary">
@@ -119,7 +132,7 @@
                         </div>
                         <button id="vendor-stall-modal-close" class="vendor-stall-modal__close" type="button" aria-label="Close stall information">×</button>
                     </header>
-                    <p id="vendor-stall-modal-help" class="hint">Review the details, then confirm to add this stall to your request.</p>
+                    <p id="vendor-stall-modal-help" class="hint">This stall cannot be selected. Review its status and the explanation below.</p>
                     <dl class="vendor-stall-modal__details">
                         <div><dt>Stall code</dt><dd id="vendor-stall-modal-code">—</dd></div>
                         <div><dt>Category</dt><dd id="vendor-stall-modal-category">—</dd></div>
@@ -129,8 +142,7 @@
                     </dl>
                     <p id="vendor-stall-modal-message" class="vendor-stall-modal__message" role="status" aria-live="polite"></p>
                     <footer class="vendor-stall-modal__actions">
-                        <button id="vendor-stall-modal-cancel" class="btn btn-outline" type="button" autofocus>Cancel</button>
-                        <button id="vendor-stall-modal-confirm" class="btn btn-primary" type="button">Confirm Selection</button>
+                        <button id="vendor-stall-modal-cancel" class="btn btn-outline" type="button" autofocus>Close</button>
                     </footer>
                 </div>
             </dialog>
@@ -254,21 +266,10 @@
             const monthlyTotalOutput = document.getElementById('vendor-estimated-monthly-total');
             const totalOutput = document.getElementById('vendor-estimated-total');
             const map = document.getElementById('vendor-reservation-map');
-            const mapElements = map
-                ? [...map.querySelectorAll('[id^="GF-BLOCK-"][id*="-STALL-"]')]
+            const mapStallSelector = '[id^="GF-BLOCK-"][id*="-STALL-"]';
+            const mapElements = () => map
+                ? [...map.querySelectorAll(mapStallSelector)]
                 : [];
-            const mapNumberLabels = new Map(
-                mapElements.map((element) => {
-                    const label = element.nextElementSibling;
-
-                    if (label?.tagName.toLowerCase() !== 'path') {
-                        return [element, null];
-                    }
-
-                    label.classList.add('vendor-stall-number');
-                    return [element, label];
-                })
-            );
             const selectionCount = document.getElementById('vendor-stall-selection-count');
             const selectedStallsList = document.getElementById('vendor-selected-stalls');
             const selectedStallsEmpty = document.getElementById('vendor-selected-stalls-empty');
@@ -284,21 +285,63 @@
             const modalMessage = document.getElementById('vendor-stall-modal-message');
             const modalCancelButton = document.getElementById('vendor-stall-modal-cancel');
             const modalCloseButton = document.getElementById('vendor-stall-modal-close');
-            const modalConfirmButton = document.getElementById('vendor-stall-modal-confirm');
             const currency = new Intl.NumberFormat('en-PH', {
                 style: 'currency',
                 currency: 'PHP',
             });
             const stallCatalog = @json($stallCatalog);
+            const mapIdPattern = /^GF-BLOCK-\d+-STALL-\d+$/;
+            const isValidStallId = (stall) => Number.isSafeInteger(Number(stall?.stall_id))
+                && Number(stall.stall_id) > 0;
+            const mapIdCounts = new Map();
+
+            stallCatalog.forEach((stall) => {
+                const mapId = String(stall.map_id || '');
+
+                if (!isValidStallId(stall) || !mapIdPattern.test(mapId)) {
+                    return;
+                }
+
+                mapIdCounts.set(mapId, (mapIdCounts.get(mapId) || 0) + 1);
+            });
+
             const catalogById = new Map(
-                stallCatalog.map((stall) => [String(stall.stall_id), stall])
+                stallCatalog
+                    .filter(isValidStallId)
+                    .map((stall) => [String(stall.stall_id), stall])
             );
             const catalogByMapId = new Map(
-                stallCatalog.filter((stall) => stall.map_id).map((stall) => [stall.map_id, stall])
+                stallCatalog
+                    .filter((stall) => {
+                        const mapId = String(stall.map_id || '');
+
+                        return isValidStallId(stall)
+                            && mapIdPattern.test(mapId)
+                            && mapIdCounts.get(mapId) === 1;
+                    })
+                    .map((stall) => [String(stall.map_id), stall])
             );
+            const isMappableStall = (stall) => {
+                if (!isValidStallId(stall)) {
+                    return false;
+                }
+
+                const mapId = String(stall.map_id || '');
+                const catalogStall = catalogByMapId.get(mapId);
+
+                return Boolean(
+                    mapIdPattern.test(mapId)
+                    && catalogStall
+                    && String(catalogStall.stall_id) === String(stall.stall_id)
+                );
+            };
+            const mappedStalls = (stalls) => Array.isArray(stalls)
+                ? stalls.filter(isMappableStall)
+                : [];
             const selector = new window.StallSpaceVendorStallSelector(
-                @json($initialStalls),
-                @json(array_map('strval', (array) old('stall_ids', [])))
+                mappedStalls(@json($initialStalls)),
+                @json(array_map('strval', (array) old('stall_ids', []))),
+                @json(array_map('strval', $committedStallIds))
             );
             let pendingStallId = null;
             let pendingStall = null;
@@ -395,13 +438,14 @@
 
             const updateStallModal = () => {
                 const stall = getModalStall();
+                const hasDatabaseMapping = Boolean(stall && pendingStallId);
                 const isAvailable = Boolean(
-                    pendingStallId && selector.isAvailable(pendingStallId)
+                    hasDatabaseMapping && selector.isAvailable(pendingStallId)
                 );
                 const isSelected = Boolean(
-                    pendingStallId && selector.isSelected(pendingStallId)
+                    hasDatabaseMapping && selector.isSelected(pendingStallId)
                 );
-                const isAtLimit = selector.getSelectedCount() >= 2;
+                const canAdd = hasDatabaseMapping && selector.canAdd(pendingStallId);
 
                 modalTitle.textContent = stall?.stall_number
                     ? `Stall ${stall.stall_number}`
@@ -414,22 +458,32 @@
                     : `${currency.format(Number(stall.rental_price))} per month`;
                 const currentStatus = catalogById.get(pendingStallId)?.stall_status
                     || stall?.stall_status;
-                modalCurrentStatus.textContent = currentStatus || 'Not recorded';
-                modalAvailability.textContent = isAvailable
-                    ? 'Available for selected dates'
-                    : 'Unavailable for selected dates';
+                modalCurrentStatus.textContent = currentStatus
+                    || (hasDatabaseMapping ? 'Not recorded' : 'No valid database mapping');
+                modalAvailability.textContent = !hasDatabaseMapping
+                    ? 'No database mapping'
+                    : isAvailable
+                        ? 'Available for selected dates'
+                        : 'Unavailable for selected dates';
                 modalAvailability.classList.toggle('is-available', isAvailable);
                 modalAvailability.classList.toggle('is-unavailable', !isAvailable);
-                modalConfirmButton.disabled = !isAvailable || isSelected || isAtLimit;
 
-                if (isSelected) {
-                    setModalMessage('This stall is already in Your Selected Stalls.', true);
+                if (!hasDatabaseMapping) {
+                    setModalMessage('This map stall is not linked to exactly one valid StallSpace database record and cannot be selected.', true);
+                } else if (stall.is_archived || stall.stall_status === 'Archived') {
+                    setModalMessage('Archived stalls cannot be requested.', true);
+                } else if (stall.stall_status === 'Under Maintenance') {
+                    setModalMessage('Stalls under maintenance cannot be requested.', true);
+                } else if (!validateDates()) {
+                    setModalMessage('Choose valid rental dates before selecting a stall.', true);
+                } else if (isSelected) {
+                    setModalMessage('This stall is already selected. Click it again or use Remove to deselect it.', true);
                 } else if (!isAvailable) {
-                    setModalMessage('This stall is not currently available for the selected dates.', true);
-                } else if (isAtLimit) {
-                    setModalMessage('You already selected two stalls. Remove one from Your Selected Stalls before adding another.', true);
+                    setModalMessage('This stall is unavailable for the selected dates or does not meet current availability requirements.', true);
+                } else if (!canAdd) {
+                    setModalMessage('You have reached the two-stall limit. Deselect a stall before choosing another. A previously committed stall may be selected again if available.', true);
                 } else {
-                    setModalMessage('');
+                    setModalMessage('Click this stall on the map to add it to your request.');
                 }
             };
 
@@ -451,28 +505,50 @@
             };
 
             const updateMap = () => {
-                mapElements.forEach((element) => {
+                mapElements().forEach((element) => {
                     const stall = catalogByMapId.get(element.id);
                     const isAvailable = Boolean(stall && selector.isAvailable(stall.stall_id));
                     const isSelected = Boolean(stall && selector.isSelected(stall.stall_id));
-                    const numberLabel = mapNumberLabels.get(element);
+                    const isSelectionLocked = Boolean(
+                        stall && !isSelected && !selector.canAdd(stall.stall_id)
+                    );
+                    const numberLabel = element.nextElementSibling;
+
+                    if (numberLabel?.tagName.toLowerCase() === 'path') {
+                        numberLabel.classList.add('vendor-stall-number');
+                        numberLabel.classList.toggle('is-unavailable', !isAvailable);
+                    }
 
                     element.classList.toggle('is-available', isAvailable);
                     element.classList.toggle('is-unavailable', !isAvailable);
                     element.classList.toggle('is-selected', Boolean(isSelected));
-                    numberLabel?.classList.toggle('is-unavailable', !isAvailable);
+                    element.classList.toggle('is-selection-locked', isSelectionLocked);
                     element.setAttribute('role', 'button');
                     element.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
-                    element.setAttribute('aria-disabled', isAvailable ? 'false' : 'true');
-                    element.setAttribute('tabindex', stall ? '0' : '-1');
+                    element.setAttribute(
+                        'aria-disabled',
+                        isSelected || (isAvailable && !isSelectionLocked) ? 'false' : 'true'
+                    );
+                    element.setAttribute('tabindex', '0');
                     element.setAttribute(
                         'aria-label',
-                        stall
-                            ? `View stall ${stall.stall_number}, ${isAvailable ? 'available' : 'unavailable'} for selected dates`
-                            : 'Stall information unavailable'
+                        !stall
+                            ? 'This map stall is not linked to a valid database record'
+                            : isSelected
+                                ? `Stall ${stall.stall_number} is selected; activate to deselect`
+                                : isAvailable && !isSelectionLocked
+                                    ? `Select stall ${stall.stall_number}, available for selected dates`
+                                    : `Stall ${stall.stall_number} is unavailable${isSelectionLocked ? '; the two-stall limit has been reached' : ''}; activate for details`
                     );
                 });
             };
+
+            if (map && window.MutationObserver) {
+                new window.MutationObserver(updateMap).observe(map, {
+                    childList: true,
+                    subtree: true,
+                });
+            }
 
             const updateEstimate = () => {
                 const months = rentalMonths();
@@ -507,7 +583,7 @@
 
                 selectedStallsList.replaceChildren();
                 selectedStallsEmpty.hidden = selectedStalls.length > 0;
-                selectionCount.textContent = `${selectedStalls.length} of 2 selected`;
+                selectionCount.textContent = `${selector.getAdditionalSelectedCount()} additional stall${selector.getAdditionalSelectedCount() === 1 ? '' : 's'} selected; ${selector.getCommitmentCount()} of 2 distinct stalls after selection`;
 
                 selectedStalls.forEach((stall) => {
                     const item = document.createElement('article');
@@ -527,7 +603,7 @@
                         : `${currency.format(Number(stall.rental_price))} per month`;
                     const status = document.createElement('span');
                     status.className = 'vendor-stall-status vendor-stall-status--confirmed';
-                    status.textContent = 'Selection confirmed';
+                    status.textContent = 'Selected for this request';
                     details.append(title, category, location, price, status);
 
                     const removeButton = document.createElement('button');
@@ -583,7 +659,7 @@
                     throw new Error(payload.message || 'Unable to load stall availability.');
                 }
 
-                return payload.stalls || [];
+                return mappedStalls(payload.stalls || []);
             };
 
             const refreshAvailability = async () => {
@@ -614,34 +690,28 @@
                 }
             };
 
-            const confirmPendingStall = async () => {
-                const stallId = pendingStallId;
+            const selectStallFromMap = async (stall, element) => {
+                const stallId = String(stall.stall_id);
                 if (!validateDates()) {
-                    setModalMessage('Correct the rental dates before confirming a stall.', true);
-                    return;
-                }
-                if (!stallId) {
-                    setModalMessage('Stall information is unavailable, so it cannot be selected.', true);
-                    return;
-                }
-                if (selector.isSelected(stallId)) {
-                    setModalMessage('This stall is already in Your Selected Stalls.', true);
-                    return;
-                }
-                if (selector.getSelectedCount() >= 2) {
-                    setModalMessage('You already selected two stalls. Remove one from Your Selected Stalls before adding another.', true);
+                    openStallModal(stall, element);
+                    setModalMessage('Choose valid rental dates before selecting a stall.', true);
                     return;
                 }
                 if (!selector.isAvailable(stallId)) {
-                    setModalMessage('This stall is not currently available for the selected dates.', true);
+                    openStallModal(stall, element);
                     return;
                 }
-                modalConfirmButton.disabled = true;
-                modalConfirmButton.textContent = 'Checking availability…';
-                requestSequence++;
+                if (!selector.canAdd(stallId)) {
+                    openStallModal(stall, element);
+                    return;
+                }
 
+                const sequence = ++requestSequence;
+                availabilityMessage.textContent = 'Rechecking stall availability…';
                 try {
                     const availableStalls = await fetchAvailableStalls();
+                    if (sequence !== requestSequence) return;
+
                     selector.setAvailableStalls(availableStalls);
                     availabilityMessage.textContent = selector.stalls.length
                         ? 'Stall availability is a snapshot and will be checked again when submitted.'
@@ -649,58 +719,69 @@
                     renderSelectionState();
 
                     if (!selector.isAvailable(stallId)) {
-                        updateStallModal();
-                        setModalMessage('This stall is no longer available for the selected dates. Choose another stall.', true);
+                        openStallModal(stall, element);
                         return;
                     }
 
-                    if (selector.isSelected(stallId)) {
-                        updateStallModal();
-                        setModalMessage('This stall is already in Your Selected Stalls.', true);
+                    if (!selector.canAdd(stallId)) {
+                        openStallModal(stall, element);
                         return;
                     }
 
-                    if (selector.getSelectedCount() >= 2) {
-                        updateStallModal();
-                        setModalMessage('You already selected two stalls. Remove one from Your Selected Stalls before adding another.', true);
-                        return;
-                    }
-
-                    const stall = selector.getStall(stallId);
-                    if (!selector.add(stallId)) {
-                        updateStallModal();
+                    const availableStall = selector.getStall(stallId);
+                    if (!selector.toggle(stallId)) {
+                        openStallModal(stall, element);
                         setModalMessage('This stall could not be added. Review its availability and your selection limit.', true);
                         return;
                     }
 
-                    showSelectionMessage(`Stall ${stall.stall_number} added to Your Selected Stalls.`, true);
+                    showSelectionMessage(`Stall ${availableStall.stall_number} added to Your Selected Stalls.`, true);
                     renderSelectionState();
-                    closeStallModal();
                 } catch (error) {
-                    updateStallModal();
+                    if (sequence !== requestSequence) return;
+
+                    selector.setAvailableStalls([]);
+                    availabilityMessage.textContent = error.message || 'Unable to verify stall availability.';
+                    renderSelectionState();
+                    openStallModal(stall, element);
                     setModalMessage(error.message || 'Unable to verify stall availability. Please try again.', true);
-                } finally {
-                    modalConfirmButton.textContent = 'Confirm Selection';
                 }
             };
 
-            mapElements.forEach((element) => {
-                const inspectStall = () => {
-                    openStallModal(catalogByMapId.get(element.id) || null, element);
-                };
+            const activateMapStall = async (element) => {
+                const stall = catalogByMapId.get(element.id) || null;
 
-                element.addEventListener('click', inspectStall);
-                element.addEventListener('keydown', (event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        inspectStall();
-                    }
-                });
-            });
+                if (!stall) {
+                    openStallModal(null, element);
+                    return;
+                }
+
+                const stallId = String(stall.stall_id);
+
+                if (selector.isSelected(stallId)) {
+                    selector.toggle(stallId);
+                    showSelectionMessage(`Stall ${stall.stall_number} removed from your selection.`, true);
+                    renderSelectionState();
+                    return;
+                }
+
+                if (!validateDates() || !selector.isAvailable(stallId)) {
+                    openStallModal(stall, element);
+                    return;
+                }
+
+                if (!selector.canAdd(stallId)) {
+                    openStallModal(stall, element);
+                    return;
+                }
+
+                await selectStallFromMap(stall, element);
+            };
+
+            window.StallSpaceBindVendorStallMap(map, activateMapStall);
 
             modalCancelButton.addEventListener('click', closeStallModal);
             modalCloseButton.addEventListener('click', closeStallModal);
-            modalConfirmButton.addEventListener('click', confirmPendingStall);
             stallModal.addEventListener('click', (event) => {
                 if (event.target === stallModal) closeStallModal();
             });
@@ -717,6 +798,7 @@
 
             [reservationInput, startInput, endInput].forEach((input) => {
                 input.addEventListener('input', () => {
+                    requestSequence++;
                     validateDates();
                     renderSelectionState();
                 });
